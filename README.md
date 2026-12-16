@@ -73,6 +73,106 @@ Running Android apps on Windows usually means choosing between two painful extre
 
 ---
 
+## First-Time Setup Guide
+
+Droidy guides you through a 4-step readiness checklist on launch. Once all four checkmarks turn green, you are ready to boot Android.
+
+### Step 1 — Enable CPU Virtualization in BIOS
+Hardware virtualization is required for smooth Android emulation.
+1. Open **Task Manager** (`Ctrl + Shift + Esc`) → **Performance** → **CPU** and check **Virtualization**.
+2. If it shows **Disabled**, reboot into your motherboard BIOS/UEFI (`Del`, `F2`, or `F10` at startup) and enable:
+   - **AMD CPUs**: `SVM Mode` → **Enabled** (typically under *Advanced → CPU Configuration* or *Overclocking → CPU Features*)
+   - **Intel CPUs**: `Intel Virtualization Technology (VT-x)` → **Enabled**
+3. Save & reboot, then click **Recheck** in Droidy.
+
+### Step 2 — Enable Hypervisor Acceleration (WHPX or AEHD)
+Droidy automatically detects your hypervisor status:
+- **If Windows Hyper-V / Memory Integrity (VBS) is enabled**: Click **Enable WHPX** in Step 2 (or enable *Windows Hypervisor Platform* in *Turn Windows features on or off*) and reboot once.
+- **If Hyper-V / VBS is disabled**: Click **Install AEHD** in Step 2 to automatically download and install Google's official Android Emulator Hypervisor Driver with UAC elevation.
+
+### Step 3 — Choose Android Version & Download Runtime Files
+1. Pick **Android 13 (API 33)** (recommended for latest apps) or **Android 11 (API 30)** (lighter footprint).
+2. Click **Download Missing Files** in Step 3.
+3. Droidy automatically downloads and extracts `platform-tools`, `emulator`, the official `google_apis_playstore;x86_64` system image, and `scrcpy-server` into `%LOCALAPPDATA%\Droidy` — no Android Studio or Java required.
+
+### Step 4 — Configure Device Specs & Launch
+1. Select your preferred **RAM** (`2GB–12GB`), **CPU cores** (`2C–12C`), and **Resolution** (`720p–1440p`). Options automatically scale to your host PC's hardware.
+2. Click **Launch**.
+   - **First boot** initializes the Android system image (~20–40 seconds).
+   - **Subsequent boots** resume from a Quick Boot snapshot in ~2–5 seconds.
+
+<div align="center">
+  <img src="docs/screenshots/setup-steps.png" alt="Droidy Virtualization and Runtime Files Checklist" width="380" />
+  <br />
+  <sub>Built-in hardware virtualization check (WHPX / AEHD) and zero-Java SDK runtime verification</sub>
+</div>
+
+---
+
+## User Guide
+
+### Docked Sidebar Controls
+
+| Control | Description |
+| :--- | :--- |
+| **Power** | Start or gracefully stop the emulator (saves a Quick Boot snapshot on stop) |
+| **Cold Boot** | Boot Android fresh without loading the saved snapshot |
+| **Rotate** | Toggle **Portrait ↔ Landscape** (`wm user-rotation`) and auto-resize the Droidy window (`500×850` ↔ `960×552`) |
+| **Volume Up / Down** | Adjust Android media & system volume |
+| **Screenshot** | Capture a crisp PNG screenshot directly into `%LOCALAPPDATA%\Droidy\screenshots` |
+| **Install APK** | Open a file picker to sideload any `.apk` into Android |
+| **Shared Folder** | Open `%LOCALAPPDATA%\Droidy\shared` in Windows File Explorer |
+| **Debloat** | Run non-root debloating (`pm disable-user`) and disable UI animations on demand |
+| **Back / Home / Recents** | Standard Android system navigation buttons |
+| **Settings** | Configure render mode, FPS/bitrate, Quick Boot, debloat list, and UI language |
+
+### Installing Apps & APKs
+- **Google Play Store**: Open the Play Store icon on the Android home screen, sign in with your Google account, and install apps normally.
+- **Drag & Drop APK**: Drag any `.apk` file from Windows Explorer directly onto the running Droidy window to install it automatically.
+- **Sidebar Picker**: Click the **Install APK** button on the right toolbar.
+
+### Transferring Files (PC ↔ Android)
+- Drag and drop any non-APK file (images, PDFs, videos, archives) onto the running Droidy window — it is pushed directly to `/sdcard/Download/Droidy` inside Android.
+- Click **Shared Folder** in the sidebar to open `%LOCALAPPDATA%\Droidy\shared` on Windows.
+
+### Screen Rotation
+- Click the **Rotate** button in the sidebar to switch between portrait and landscape. Droidy updates Android's orientation and resizes the desktop window automatically.
+- When an app or game forces landscape (or returns to portrait) on its own, Droidy detects the video stream aspect ratio change and adapts the window size automatically.
+
+<div align="center">
+  <img src="docs/screenshots/landscape.png" alt="Droidy Landscape Mode with Live Telemetry" width="680" />
+  <br />
+  <sub>One-click landscape rotation — window auto-resizes to 16:9 with live CPU / RAM / FPS telemetry in the titlebar</sub>
+</div>
+
+### Settings & Maintenance
+Click the **Settings** gear icon at the bottom right to configure:
+- **Language**: Switch between 15 built-in interface languages on the fly.
+- **Display Mode**: `Integrated Window` (single-window WebCodecs streaming, default) or `Native Window` (separate QEMU window fallback).
+- **Quick Boot Snapshot**: Toggle fast 2–3s resume or click **Reset Quick Boot Snapshot** for a clean boot state.
+- **Auto Non-Root Debloat**: Automatically disable unused preinstalled Google apps & animations on boot.
+- **Audio Output**: Toggle guest audio on/off to save extra host resources.
+
+<div align="center">
+  <img src="docs/screenshots/settings.png" alt="Droidy Settings Modal" width="380" />
+  <br />
+  <sub>Settings modal — language, display mode, Quick Boot snapshot, non-root debloat, and audio controls</sub>
+</div>
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause & Fix |
+| :--- | :--- |
+| **Step 2 shows `SVM Disabled` / `VT-x Disabled`** | CPU virtualization is turned off in BIOS. Enable **SVM Mode** (AMD) or **Intel VT-x** (Intel) in BIOS/UEFI, reboot, and click **Recheck**. |
+| **AEHD installed, but service stays Stopped** | Windows Hyper-V or **Core Isolation → Memory Integrity (VBS)** is active and reserves hardware virtualization. Click **Enable WHPX** in Step 2 instead (WHPX works cleanly alongside VBS/Hyper-V). |
+| **Emulator boots but screen stays black** | Your GPU driver or WebView2 may not support WebCodecs H.264 hardware decoding. Open **Settings** and switch **Render Mode** to **Native**, then restart the emulator. |
+| **Android gets stuck on boot / snapshot corrupted** | Click **Cold Boot** in the sidebar, or open **Settings → Wipe Snapshot** and relaunch. |
+| **Want a completely clean reinstall** | Close Droidy and delete `%LOCALAPPDATA%\Droidy`. On next launch, Droidy will re-provision everything cleanly. |
+
+---
+
 ## Architecture
 
 ```mermaid
@@ -125,23 +225,30 @@ All downloaded runtimes and user data live cleanly inside a single folder:
 - [Rust](https://www.rust-lang.org/tools/install) (stable toolchain)
 - [Tauri v2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/) (WebView2 + MSVC Build Tools)
 
-### Run & Build
+### Run, Test & Build
 
 ```bash
 # 1. Install frontend dependencies
 npm install
 
-# 2. Launch in development mode (Vite + Tauri)
+# 2. Launch in development mode (Vite + Tauri hot reload)
 npm run tauri dev
 
-# 3. Build production Windows installer (.exe / .msi)
-npm run tauri build
+# 3. Type-check and build frontend bundle
+npm run build
 
 # 4. Run Rust unit tests
 cargo test --manifest-path src-tauri/Cargo.toml
+
+# 5. Build production Windows installers (.exe NSIS & .msi)
+npm run tauri build
 ```
 
-> On Windows, you can also use the included helper scripts (`run-androidlite.bat` / `build-androidlite.bat`) for quick local launch and packaging.
+Built installers are output to:
+- `src-tauri/target/release/bundle/nsis/` (`.exe`)
+- `src-tauri/target/release/bundle/msi/` (`.msi`)
+
+> On Windows, you can also double-click `run-androidlite.bat` (dev launch) or `build-androidlite.bat` (production build).
 
 ---
 
