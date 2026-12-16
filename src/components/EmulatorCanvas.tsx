@@ -150,7 +150,7 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
     <main className="relative flex-1 bg-transparent flex items-center justify-center overflow-hidden">
       {/* Integrated WebCodecs Canvas */}
       {lifecycle === "running" && settings.renderMode === "integrated" && (
-        <div className="w-full h-full p-2 flex items-center justify-center">
+        <div className="w-full h-full flex items-center justify-center bg-black">
           <canvas
             ref={canvasRef}
             tabIndex={0}
@@ -160,7 +160,7 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
             onPointerCancel={handlePointerUp}
             onWheel={handleWheel}
             onKeyDown={handleKeyDown}
-            className="max-w-full max-h-full object-contain rounded-md border border-hairline outline-none cursor-pointer bg-black"
+            className="max-w-full max-h-full object-contain outline-none cursor-pointer bg-black"
           />
         </div>
       )}

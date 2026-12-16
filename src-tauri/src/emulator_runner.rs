@@ -314,7 +314,7 @@ mod tests {
         s.enable_audio = false;
         s.ram_mb = 2048;
         s.cpu_cores = 2;
-        let args = build_emulator_args("AndroidLite_API33", &s, false);
+        let args = build_emulator_args("Droidy_API33", &s, false);
         assert!(args.contains(&"-no-window".to_string()));
         assert!(args.contains(&"-no-boot-anim".to_string()));
         assert!(args.contains(&"-no-audio".to_string()));
@@ -327,7 +327,7 @@ mod tests {
     fn builds_cold_boot_native_args() {
         let mut s = AppSettings::default();
         s.render_mode = "native".to_string();
-        let args = build_emulator_args("AndroidLite_API33", &s, true);
+        let args = build_emulator_args("Droidy_API33", &s, true);
         assert!(!args.contains(&"-no-window".to_string()));
         assert!(args.contains(&"-no-snapshot-load".to_string()));
     }

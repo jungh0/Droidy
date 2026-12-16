@@ -262,12 +262,12 @@ pub async fn provision_sdk(
     api_level: u32,
 ) -> Result<(), String> {
     fs::create_dir_all(&sdk_root).map_err(|e| format!("Create SDK root failed: {}", e))?;
-    let temp_dir = sdk_root.join(".androidlite_tmp");
+    let temp_dir = sdk_root.join(".droidy_tmp");
     fs::create_dir_all(&temp_dir).map_err(|e| format!("Create temp dir failed: {}", e))?;
 
     let status = inspect_sdk_components(&sdk_root);
     let client = reqwest::Client::builder()
-        .user_agent("AndroidLite/0.1")
+        .user_agent("Droidy/0.1")
         .build()
         .map_err(|e| format!("HTTP client error: {}", e))?;
 

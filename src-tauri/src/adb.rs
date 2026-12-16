@@ -76,6 +76,13 @@ pub async fn set_orientation(sdk_root: &Path, serial: &str, landscape: bool) -> 
         &["shell", "settings", "put", "system", "accelerometer_rotation", "0"],
     )
     .await;
+    // Android 11+ WindowManager rotation lock (reliably triggers display rotation)
+    let _ = run_adb(
+        sdk_root,
+        Some(serial),
+        &["shell", "wm", "user-rotation", "lock", rot],
+    )
+    .await;
     run_adb(
         sdk_root,
         Some(serial),
@@ -89,7 +96,7 @@ pub async fn capture_screenshot(sdk_root: &Path, serial: &str) -> Result<PathBuf
     let dir = screenshots_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("스크린샷 폴더 생성 실패: {}", e))?;
     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-    let dest = dir.join(format!("AndroidLite_{}.png", ts));
+    let dest = dir.join(format!("Droidy_{}.png", ts));
 
     let output = adb_cmd(sdk_root, Some(serial))
         .args(["exec-out", "screencap", "-p"])
@@ -120,11 +127,11 @@ pub async fn push_file_to_android(
     let _ = run_adb(
         sdk_root,
         Some(serial),
-        &["shell", "mkdir", "-p", "/sdcard/Download/AndroidLite"],
+        &["shell", "mkdir", "-p", "/sdcard/Download/Droidy"],
     )
     .await;
 
-    let remote_path = format!("/sdcard/Download/AndroidLite/{}", file_name);
+    let remote_path = format!("/sdcard/Download/Droidy/{}", file_name);
     let local_str = local_path.to_string_lossy().to_string();
     run_adb(sdk_root, Some(serial), &["push", &local_str, &remote_path]).await?;
     Ok(remote_path)

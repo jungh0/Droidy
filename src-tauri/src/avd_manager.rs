@@ -31,7 +31,7 @@ pub fn build_avd_config_ini(settings: &AppSettings) -> String {
         "AvdId={avd_name}
 PlayStore.enabled=true
 abi.type=x86_64
-avd.ini.displayname=AndroidLite API {api}
+avd.ini.displayname=Droidy API {api}
 avd.ini.encoding=UTF-8
 disk.dataPartition.size=8192M
 fastboot.chosenSnapshotFile=

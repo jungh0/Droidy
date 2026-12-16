@@ -274,7 +274,7 @@ pub async fn install_aehd_driver() -> Result<String, String> {
     fs::create_dir_all(&aehd_dir).map_err(|e| format!("AEHD 폴더 생성 실패: {}", e))?;
 
     let client = reqwest::Client::builder()
-        .user_agent("AndroidLite/0.1")
+        .user_agent("Droidy/0.1")
         .build()
         .map_err(|e| format!("HTTP 클라이언트 오류: {}", e))?;
 

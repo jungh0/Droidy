@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_AVD_PREFIX: &str = "AndroidLite";
+pub const DEFAULT_AVD_PREFIX: &str = "Droidy";
 pub const SCRCPY_VERSION: &str = "3.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -82,7 +82,7 @@ pub fn default_debloat_packages() -> Vec<String> {
 
 pub fn app_data_dir() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("AndroidLite")
+    base.join("Droidy")
 }
 
 pub fn default_isolated_sdk_dir() -> PathBuf {

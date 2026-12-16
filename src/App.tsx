@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { CheckCircle2, AlertCircle } from "lucide-react";
 import {
@@ -49,8 +50,39 @@ export const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const lastVideoLandscapeRef = useRef<boolean | null>(null);
   const { connected, fps, videoWidth, videoHeight, error: streamError, sendControl } =
     useScrcpyStream(streamInfo?.wsUrl ?? null, canvasRef);
+
+  const resizeWindowForOrientation = useCallback(async (landscape: boolean) => {
+    try {
+      const win = getCurrentWindow();
+      if (await win.isMaximized()) return;
+      const width = landscape ? 960 : 500;
+      const height = landscape ? 552 : 850;
+      await win.setSize(new LogicalSize(width, height));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Auto-adapt window orientation when Android stream switches between portrait and landscape
+  useEffect(() => {
+    if (lifecycle !== "running" || !connected || videoWidth <= 0 || videoHeight <= 0) {
+      lastVideoLandscapeRef.current = null;
+      return;
+    }
+    const isVideoLandscape = videoWidth > videoHeight;
+    if (lastVideoLandscapeRef.current !== isVideoLandscape) {
+      lastVideoLandscapeRef.current = isVideoLandscape;
+      resizeWindowForOrientation(isVideoLandscape);
+      setSettings((prev) =>
+        prev && prev.landscape !== isVideoLandscape
+          ? { ...prev, landscape: isVideoLandscape }
+          : prev
+      );
+    }
+  }, [lifecycle, connected, videoWidth, videoHeight, resizeWindowForOrientation]);
 
   const locale = normalizeLocale(settings?.language);
   const t = getTranslations(locale);
@@ -232,6 +264,7 @@ export const App: React.FC = () => {
       await invoke("stop_emulator_cmd");
     } finally {
       setLifecycle("idle");
+      resizeWindowForOrientation(false);
     }
   };
 
@@ -254,6 +287,8 @@ export const App: React.FC = () => {
   const handleRotate = async () => {
     try {
       const landscape = await invoke<boolean>("toggle_orientation");
+      setSettings((prev) => (prev ? { ...prev, landscape } : prev));
+      await resizeWindowForOrientation(landscape);
       showToast(landscape ? t.toastLandscape : t.toastPortrait);
     } catch (err) {
       showToast(String(err), "error");
@@ -326,10 +361,19 @@ export const App: React.FC = () => {
     );
   }
 
+  const isDarkShell =
+    lifecycle === "running" && settings.renderMode === "integrated";
+
   return (
-    <div className="h-full w-full flex flex-col text-neutral-900 relative overflow-hidden">
+    <div
+      className={`h-full w-full flex flex-col relative overflow-hidden border transition-colors duration-200 ${
+        isDarkShell
+          ? "bg-[#0b0b0d] text-neutral-100 border-white/[0.08]"
+          : "text-neutral-900 border-neutral-200/90"
+      }`}
+    >
       <GlassStyles />
-      <LiquidBackdrop />
+      {!isDarkShell && <LiquidBackdrop />}
 
       <div className="relative z-10 h-full w-full flex flex-col">
         <StatusBar
@@ -337,6 +381,7 @@ export const App: React.FC = () => {
           lifecycle={lifecycle}
           stats={stats}
           fps={fps}
+          darkMode={isDarkShell}
         />
 
         <div className="flex-1 flex min-h-0">
@@ -366,6 +411,8 @@ export const App: React.FC = () => {
 
           <Sidebar
             lifecycle={lifecycle}
+            landscape={settings.landscape}
+            darkMode={isDarkShell}
             t={t}
             onPowerToggle={handlePowerToggle}
             onColdBoot={() => handleStartEmulator(true)}
@@ -392,22 +439,35 @@ export const App: React.FC = () => {
       {toast && (
         <div
           onClick={() => setToast(null)}
-          className="fixed top-13 left-1/2 -translate-x-1/2 z-50 max-w-[380px] cursor-pointer animate-[fadeSlideIn_0.22s_ease-out]"
+          className="fixed top-12 left-1/2 -translate-x-1/2 z-50 max-w-[380px] cursor-pointer animate-[fadeSlideIn_0.22s_ease-out]"
         >
-          <GlassCard
-            tint={0.92}
-            blur={10}
-            className="px-4 py-2.5 rounded-full flex items-center gap-2 border border-neutral-200/90 shadow-lg"
-          >
-            {toast.tone === "error" ? (
-              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-            )}
-            <span className="text-[13px] font-medium text-neutral-900 leading-snug">
-              {toast.text}
-            </span>
-          </GlassCard>
+          {isDarkShell ? (
+            <div className="px-3.5 py-2 rounded-full flex items-center gap-2 bg-[#1c1c21]/95 backdrop-blur-md border border-white/10 shadow-xl">
+              {toast.tone === "error" ? (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span className="text-[12.5px] font-medium text-neutral-100 leading-snug">
+                {toast.text}
+              </span>
+            </div>
+          ) : (
+            <GlassCard
+              tint={0.92}
+              blur={10}
+              className="px-4 py-2.5 rounded-full flex items-center gap-2 border border-neutral-200/90 shadow-lg"
+            >
+              {toast.tone === "error" ? (
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              )}
+              <span className="text-[13px] font-medium text-neutral-900 leading-snug">
+                {toast.text}
+              </span>
+            </GlassCard>
+          )}
         </div>
       )}
     </div>

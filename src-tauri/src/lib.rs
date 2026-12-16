@@ -368,5 +368,5 @@ pub fn run() {
             }
         })
         .run(tauri::generate_context!())
-        .expect("error while running AndroidLite");
+        .expect("error while running Droidy");
 }

@@ -7,7 +7,8 @@ import {
   Square,
   Volume2,
   Volume1,
-  RotateCw,
+  RectangleHorizontal,
+  RectangleVertical,
   Camera,
   PackagePlus,
   FolderOpen,
@@ -15,11 +16,12 @@ import {
   Sparkles,
 } from "lucide-react";
 import { EmulatorLifecycle } from "../types/emulator";
-import { GlassCard } from "./liquid-glass";
 import { Translations } from "../i18n";
 
 interface SidebarProps {
   lifecycle: EmulatorLifecycle;
+  landscape: boolean;
+  darkMode: boolean;
   t: Translations;
   onPowerToggle: () => void;
   onColdBoot: () => void;
@@ -37,7 +39,8 @@ interface ToolBtnProps {
   label: string;
   onClick: () => void;
   disabled?: boolean;
-  tone?: "default" | "danger";
+  darkMode: boolean;
+  tone?: "default" | "danger" | "active";
 }
 
 const ToolBtn: React.FC<ToolBtnProps> = ({
@@ -45,19 +48,29 @@ const ToolBtn: React.FC<ToolBtnProps> = ({
   label,
   onClick,
   disabled,
+  darkMode,
   tone = "default",
 }) => {
   const cls =
     tone === "danger"
-      ? "text-rose-600 hover:bg-rose-500/10"
-      : "text-neutral-600 hover:text-neutral-950 hover:bg-neutral-900/[0.06]";
+      ? darkMode
+        ? "text-rose-400 hover:text-rose-300 hover:bg-rose-500/15"
+        : "text-rose-600 hover:bg-rose-500/10"
+      : tone === "active"
+      ? darkMode
+        ? "text-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/20"
+        : "text-emerald-600 bg-emerald-500/10 hover:bg-emerald-500/15"
+      : darkMode
+      ? "text-neutral-400 hover:text-neutral-100 hover:bg-white/[0.09]"
+      : "text-neutral-500 hover:text-neutral-950 hover:bg-neutral-900/[0.06]";
 
   return (
     <button
+      type="button"
       onClick={onClick}
       disabled={disabled}
       title={label}
-      className={`w-9 h-9 rounded-full flex items-center justify-center transition-all hover:scale-105 active:scale-90 disabled:opacity-30 disabled:pointer-events-none ${cls}`}
+      className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all active:scale-90 disabled:opacity-25 disabled:pointer-events-none ${cls}`}
     >
       {icon}
     </button>
@@ -66,6 +79,8 @@ const ToolBtn: React.FC<ToolBtnProps> = ({
 
 export const Sidebar: React.FC<SidebarProps> = ({
   lifecycle,
+  landscape,
+  darkMode,
   t,
   onPowerToggle,
   onColdBoot,
@@ -80,102 +95,129 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isRunning = lifecycle === "running";
   const isBusy = lifecycle === "booting" || lifecycle === "stopping";
 
+  const dividerCls = darkMode
+    ? "w-5 h-px bg-white/[0.08] my-1"
+    : "w-5 h-px bg-neutral-900/10 my-1";
+
   return (
-    <aside className="py-3 pr-2.5 pl-1 flex flex-col justify-center shrink-0">
-      <GlassCard
-        tint={0.85}
-        blur={6}
-        className="h-full w-11 rounded-full py-2 flex flex-col items-center justify-between"
-      >
-        <div className="flex flex-col items-center gap-0.5">
-          <ToolBtn
-            icon={<Power className="w-4 h-4" />}
-            label={isRunning ? t.tipPowerOff : t.tipPowerOn}
-            onClick={onPowerToggle}
-            disabled={isBusy}
-            tone={isRunning ? "danger" : "default"}
-          />
-          <ToolBtn
-            icon={<RotateCcw className="w-4 h-4" />}
-            label={t.tipColdBoot}
-            onClick={onColdBoot}
-            disabled={isBusy}
-          />
+    <aside
+      className={`w-[42px] py-2 flex flex-col items-center justify-between shrink-0 select-none transition-colors duration-200 ${
+        darkMode
+          ? "bg-[#111114] border-l border-white/[0.07]"
+          : "bg-[#fafafa] border-l border-neutral-200/80"
+      }`}
+    >
+      <div className="flex flex-col items-center gap-0.5">
+        <ToolBtn
+          icon={<Power className="w-4 h-4" />}
+          label={isRunning ? t.tipPowerOff : t.tipPowerOn}
+          onClick={onPowerToggle}
+          disabled={isBusy}
+          darkMode={darkMode}
+          tone={isRunning ? "danger" : "default"}
+        />
+        <ToolBtn
+          icon={<RotateCcw className="w-4 h-4" />}
+          label={t.tipColdBoot}
+          onClick={onColdBoot}
+          disabled={isBusy}
+          darkMode={darkMode}
+        />
 
-          <div className="w-5 h-px bg-neutral-900/10 my-1" />
+        <div className={dividerCls} />
 
-          <ToolBtn
-            icon={<Volume2 className="w-4 h-4" />}
-            label={t.tipVolUp}
-            onClick={() => onKey(24)}
-            disabled={!isRunning}
-          />
-          <ToolBtn
-            icon={<Volume1 className="w-4 h-4" />}
-            label={t.tipVolDown}
-            onClick={() => onKey(25)}
-            disabled={!isRunning}
-          />
-          <ToolBtn
-            icon={<RotateCw className="w-4 h-4" />}
-            label={t.tipRotate}
-            onClick={onRotate}
-            disabled={!isRunning}
-          />
-          <ToolBtn
-            icon={<Camera className="w-4 h-4" />}
-            label={t.tipScreenshot}
-            onClick={onScreenshot}
-            disabled={!isRunning}
-          />
-          <ToolBtn
-            icon={<PackagePlus className="w-4 h-4" />}
-            label={t.tipInstallApk}
-            onClick={onInstallApk}
-            disabled={!isRunning}
-          />
-          <ToolBtn
-            icon={<FolderOpen className="w-4 h-4" />}
-            label={t.tipSharedFolder}
-            onClick={onOpenSharedFolder}
-          />
-          <ToolBtn
-            icon={<Sparkles className="w-4 h-4" />}
-            label={t.tipDebloat}
-            onClick={onDebloatNow}
-            disabled={!isRunning}
-          />
-        </div>
+        <ToolBtn
+          icon={
+            landscape ? (
+              <RectangleVertical className="w-4 h-4" />
+            ) : (
+              <RectangleHorizontal className="w-4 h-4" />
+            )
+          }
+          label={t.tipRotate}
+          onClick={onRotate}
+          disabled={!isRunning}
+          darkMode={darkMode}
+          tone={isRunning && landscape ? "active" : "default"}
+        />
+        <ToolBtn
+          icon={<Volume2 className="w-4 h-4" />}
+          label={t.tipVolUp}
+          onClick={() => onKey(24)}
+          disabled={!isRunning}
+          darkMode={darkMode}
+        />
+        <ToolBtn
+          icon={<Volume1 className="w-4 h-4" />}
+          label={t.tipVolDown}
+          onClick={() => onKey(25)}
+          disabled={!isRunning}
+          darkMode={darkMode}
+        />
 
-        <div className="flex flex-col items-center gap-0.5">
-          <ToolBtn
-            icon={<ArrowLeft className="w-4 h-4" />}
-            label={t.tipBack}
-            onClick={() => onKey(4)}
-            disabled={!isRunning}
-          />
-          <ToolBtn
-            icon={<Home className="w-4 h-4" />}
-            label={t.tipHome}
-            onClick={() => onKey(3)}
-            disabled={!isRunning}
-          />
-          <ToolBtn
-            icon={<Square className="w-3.5 h-3.5" />}
-            label={t.tipRecents}
-            onClick={() => onKey(187)}
-            disabled={!isRunning}
-          />
+        <div className={dividerCls} />
 
-          <div className="w-5 h-px bg-neutral-900/10 my-1" />
+        <ToolBtn
+          icon={<Camera className="w-4 h-4" />}
+          label={t.tipScreenshot}
+          onClick={onScreenshot}
+          disabled={!isRunning}
+          darkMode={darkMode}
+        />
+        <ToolBtn
+          icon={<PackagePlus className="w-4 h-4" />}
+          label={t.tipInstallApk}
+          onClick={onInstallApk}
+          disabled={!isRunning}
+          darkMode={darkMode}
+        />
+        <ToolBtn
+          icon={<FolderOpen className="w-4 h-4" />}
+          label={t.tipSharedFolder}
+          onClick={onOpenSharedFolder}
+          darkMode={darkMode}
+        />
+        <ToolBtn
+          icon={<Sparkles className="w-4 h-4" />}
+          label={t.tipDebloat}
+          onClick={onDebloatNow}
+          disabled={!isRunning}
+          darkMode={darkMode}
+        />
+      </div>
 
-          <ToolBtn
-            icon={<Settings className="w-4 h-4" />}
-            label={t.tipSettings}
-            onClick={onOpenSettings}
-          />
-        </div>
-      </GlassCard>
+      <div className="flex flex-col items-center gap-0.5">
+        <ToolBtn
+          icon={<ArrowLeft className="w-4 h-4" />}
+          label={t.tipBack}
+          onClick={() => onKey(4)}
+          disabled={!isRunning}
+          darkMode={darkMode}
+        />
+        <ToolBtn
+          icon={<Home className="w-4 h-4" />}
+          label={t.tipHome}
+          onClick={() => onKey(3)}
+          disabled={!isRunning}
+          darkMode={darkMode}
+        />
+        <ToolBtn
+          icon={<Square className="w-3.5 h-3.5" />}
+          label={t.tipRecents}
+          onClick={() => onKey(187)}
+          disabled={!isRunning}
+          darkMode={darkMode}
+        />
+
+        <div className={dividerCls} />
+
+        <ToolBtn
+          icon={<Settings className="w-4 h-4" />}
+          label={t.tipSettings}
+          onClick={onOpenSettings}
+          darkMode={darkMode}
+        />
+      </div>
     </aside>
   );
 };

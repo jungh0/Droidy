@@ -416,13 +416,6 @@ export const LaunchDashboard: React.FC<LaunchDashboardProps> = ({
             isLast
           >
             <div className="space-y-2.5">
-              <div className="text-[11px] font-mono text-neutral-400 flex items-center justify-between px-0.5">
-                <span className="truncate max-w-[230px]">{preflight.cpuName}</span>
-                <span className="shrink-0">
-                  {preflight.cpuLogicalCores ?? 4}T · {Math.round(preflight.totalRamGb)}GB RAM
-                </span>
-              </div>
-
               <GlassTabs
                 aria-label="RAM"
                 size="sm"
