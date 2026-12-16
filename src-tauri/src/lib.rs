@@ -1,0 +1,372 @@
+mod adb;
+mod avd_manager;
+mod config;
+mod emulator_runner;
+mod preflight;
+mod scrcpy_bridge;
+mod sdk_provisioner;
+
+use config::{load_settings, save_settings, screenshots_dir, shared_dir, AppSettings};
+use emulator_runner::{
+    collect_emulator_stats, spawn_emulator, stop_emulator, EmulatorStats, RunningEmulator,
+    EMULATOR_SERIAL,
+};
+use preflight::{run_preflight, PreflightReport};
+use scrcpy_bridge::{start_scrcpy_bridge, ScrcpySession, StreamInfo};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
+use tokio::sync::Mutex;
+
+#[derive(Default)]
+struct AppState {
+    settings: Mutex<AppSettings>,
+    emulator: Mutex<Option<RunningEmulator>>,
+    scrcpy: Mutex<Option<ScrcpySession>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BootStatusEvent {
+    stage: String,
+    message: String,
+}
+
+fn emit_boot_status(app: &AppHandle, stage: &str, message: &str) {
+    let _ = app.emit(
+        "emulator-boot-status",
+        BootStatusEvent {
+            stage: stage.to_string(),
+            message: message.to_string(),
+        },
+    );
+}
+
+#[tauri::command]
+async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<AppSettings, String> {
+    Ok(state.settings.lock().await.clone())
+}
+
+#[tauri::command]
+async fn update_settings(
+    state: State<'_, Arc<AppState>>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    save_settings(&settings)?;
+    *state.settings.lock().await = settings.clone();
+    Ok(settings)
+}
+
+#[tauri::command]
+async fn check_preflight(state: State<'_, Arc<AppState>>) -> Result<PreflightReport, String> {
+    let sdk_root = state.settings.lock().await.sdk_root.clone();
+    tokio::task::spawn_blocking(move || run_preflight(Path::new(&sdk_root)))
+        .await
+        .map_err(|e| format!("Preflight failed: {}", e))
+}
+
+#[tauri::command]
+async fn start_provisioning(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    sdk_root: String,
+    api_level: u32,
+) -> Result<PreflightReport, String> {
+    let path = PathBuf::from(&sdk_root);
+    sdk_provisioner::provision_sdk(app, path.clone(), api_level).await?;
+
+    {
+        let mut s = state.settings.lock().await;
+        s.sdk_root = sdk_root.clone();
+        s.api_level = api_level;
+        s.onboarding_completed = true;
+        save_settings(&s)?;
+    }
+
+    tokio::task::spawn_blocking(move || run_preflight(&path))
+        .await
+        .map_err(|e| format!("Preflight refresh failed: {}", e))
+}
+
+#[tauri::command]
+async fn start_emulator(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    cold_boot: bool,
+) -> Result<Option<StreamInfo>, String> {
+    // Stop any existing session first
+    if let Some(old_scrcpy) = state.scrcpy.lock().await.take() {
+        old_scrcpy.stop().await;
+    }
+    if let Some(old_emu) = state.emulator.lock().await.take() {
+        stop_emulator(old_emu).await;
+    }
+
+    let settings = state.settings.lock().await.clone();
+    let sdk_root = PathBuf::from(&settings.sdk_root);
+
+    // Fail fast if neither WHPX nor AEHD is active
+    let sdk_check = sdk_root.clone();
+    let preflight = tokio::task::spawn_blocking(move || run_preflight(&sdk_check))
+        .await
+        .map_err(|e| format!("환경 확인 실패: {}", e))?;
+    if !preflight.accelerator_ready {
+        return Err(
+            "하드웨어 가상화 가속(WHPX 또는 AEHD)이 꺼져 있습니다. 화면의 'AEHD 자동 설치' 또는 'WHPX 켜기'를 먼저 진행해 주세요."
+                .to_string(),
+        );
+    }
+
+    emit_boot_status(&app, "spawning", "QEMU 경량 에뮬레이터 시작 중...");
+    let running = spawn_emulator(&settings, cold_boot)?;
+    *state.emulator.lock().await = Some(running);
+
+    emit_boot_status(&app, "booting", "Android OS 부팅 대기 중...");
+    let _ = adb::run_adb(&sdk_root, None, &["start-server"]).await;
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
+    let mut booted = false;
+    while tokio::time::Instant::now() < deadline {
+        if let Some(emu) = state.emulator.lock().await.as_mut() {
+            if let Some(err_msg) = emu.check_exited_error() {
+                *state.emulator.lock().await = None;
+                return Err(err_msg);
+            }
+        }
+        if let Ok(val) = adb::run_adb(
+            &sdk_root,
+            Some(EMULATOR_SERIAL),
+            &["shell", "getprop", "sys.boot_completed"],
+        )
+        .await
+        {
+            if val.trim() == "1" {
+                booted = true;
+                break;
+            }
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(800)).await;
+    }
+    if !booted {
+        return Err("에뮬레이터 부팅 시간 초과 (sys.boot_completed != 1)".to_string());
+    }
+
+    if settings.auto_debloat {
+        emit_boot_status(&app, "optimizing", "비루트 경량화 및 애니메이션 최적화 적용 중...");
+        let _ = adb::apply_lightweight_debloat(
+            &sdk_root,
+            EMULATOR_SERIAL,
+            &settings.disabled_packages,
+        )
+        .await;
+    }
+
+    if settings.render_mode == "integrated" {
+        emit_boot_status(&app, "connecting", "초저지연 화면 스트림 연결 중...");
+        let session = start_scrcpy_bridge(
+            &sdk_root,
+            EMULATOR_SERIAL,
+            settings.max_fps,
+            settings.video_bit_rate,
+        )
+        .await?;
+        let info = session.info.clone();
+        *state.scrcpy.lock().await = Some(session);
+        emit_boot_status(&app, "ready", "실행 완료");
+        Ok(Some(info))
+    } else {
+        emit_boot_status(&app, "ready", "외부 창 모드로 실행 완료");
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn stop_emulator_cmd(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if let Some(scrcpy) = state.scrcpy.lock().await.take() {
+        scrcpy.stop().await;
+    }
+    if let Some(emu) = state.emulator.lock().await.take() {
+        stop_emulator(emu).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_emulator_stats(state: State<'_, Arc<AppState>>) -> Result<EmulatorStats, String> {
+    let guard = state.emulator.lock().await;
+    Ok(collect_emulator_stats(guard.as_ref()))
+}
+
+#[tauri::command]
+async fn send_android_key(state: State<'_, Arc<AppState>>, keycode: u32) -> Result<(), String> {
+    let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
+    adb::send_keyevent(&sdk_root, EMULATOR_SERIAL, keycode).await
+}
+
+#[tauri::command]
+async fn toggle_orientation(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    let (sdk_root, next_landscape) = {
+        let mut s = state.settings.lock().await;
+        s.landscape = !s.landscape;
+        save_settings(&s)?;
+        (PathBuf::from(&s.sdk_root), s.landscape)
+    };
+    adb::set_orientation(&sdk_root, EMULATOR_SERIAL, next_landscape).await?;
+    Ok(next_landscape)
+}
+
+#[tauri::command]
+async fn install_apk_file(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<String, String> {
+    let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
+    adb::install_apk(&sdk_root, EMULATOR_SERIAL, Path::new(&path)).await
+}
+
+#[tauri::command]
+async fn push_shared_file(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<String, String> {
+    let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
+    adb::push_file_to_android(&sdk_root, EMULATOR_SERIAL, Path::new(&path)).await
+}
+
+#[tauri::command]
+async fn take_screenshot(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
+    let saved = adb::capture_screenshot(&sdk_root, EMULATOR_SERIAL).await?;
+    Ok(saved.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn get_app_folders() -> Result<(String, String), String> {
+    let shared = shared_dir();
+    let shots = screenshots_dir();
+    let _ = std::fs::create_dir_all(&shared);
+    let _ = std::fs::create_dir_all(&shots);
+    Ok((
+        shared.to_string_lossy().to_string(),
+        shots.to_string_lossy().to_string(),
+    ))
+}
+
+#[tauri::command]
+async fn open_shared_folder() -> Result<(), String> {
+    let shared = shared_dir();
+    std::fs::create_dir_all(&shared).map_err(|e| format!("공유 폴더 생성 실패: {}", e))?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&shared)
+            .spawn()
+            .map_err(|e| format!("탐색기 실행 실패: {}", e))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&shared)
+            .spawn()
+            .map_err(|e| format!("Finder 실행 실패: {}", e))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&shared)
+            .spawn()
+            .map_err(|e| format!("폴더 열기 실패: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn wipe_snapshot_cmd(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let api_level = state.settings.lock().await.api_level;
+    avd_manager::wipe_quick_boot_snapshot(api_level)
+}
+
+#[tauri::command]
+async fn run_debloat_now(state: State<'_, Arc<AppState>>) -> Result<usize, String> {
+    let (sdk_root, pkgs) = {
+        let s = state.settings.lock().await;
+        (PathBuf::from(&s.sdk_root), s.disabled_packages.clone())
+    };
+    adb::apply_lightweight_debloat(&sdk_root, EMULATOR_SERIAL, &pkgs).await
+}
+
+#[tauri::command]
+async fn install_aehd_driver_cmd(
+    state: State<'_, Arc<AppState>>,
+) -> Result<(String, PreflightReport), String> {
+    let msg = preflight::install_aehd_driver().await?;
+    let sdk_root = state.settings.lock().await.sdk_root.clone();
+    let report = tokio::task::spawn_blocking(move || run_preflight(Path::new(&sdk_root)))
+        .await
+        .map_err(|e| format!("환경 재검사 실패: {}", e))?;
+    Ok((msg, report))
+}
+
+#[tauri::command]
+async fn enable_whpx_feature_cmd(
+    state: State<'_, Arc<AppState>>,
+) -> Result<(String, PreflightReport), String> {
+    let msg = preflight::enable_whpx_feature().await?;
+    let sdk_root = state.settings.lock().await.sdk_root.clone();
+    let report = tokio::task::spawn_blocking(move || run_preflight(Path::new(&sdk_root)))
+        .await
+        .map_err(|e| format!("환경 재검사 실패: {}", e))?;
+    Ok((msg, report))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let initial_settings = load_settings();
+    let app_state = Arc::new(AppState {
+        settings: Mutex::new(initial_settings),
+        emulator: Mutex::new(None),
+        scrcpy: Mutex::new(None),
+    });
+
+    let state_for_exit = app_state.clone();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            update_settings,
+            check_preflight,
+            start_provisioning,
+            start_emulator,
+            stop_emulator_cmd,
+            get_emulator_stats,
+            send_android_key,
+            toggle_orientation,
+            install_apk_file,
+            push_shared_file,
+            take_screenshot,
+            get_app_folders,
+            open_shared_folder,
+            wipe_snapshot_cmd,
+            run_debloat_now,
+            install_aehd_driver_cmd,
+            enable_whpx_feature_cmd,
+        ])
+        .on_window_event(move |_window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let st = state_for_exit.clone();
+                tauri::async_runtime::block_on(async move {
+                    if let Some(scrcpy) = st.scrcpy.lock().await.take() {
+                        scrcpy.stop().await;
+                    }
+                    if let Some(emu) = st.emulator.lock().await.take() {
+                        stop_emulator(emu).await;
+                    }
+                });
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running AndroidLite");
+}

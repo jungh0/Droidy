@@ -1,0 +1,158 @@
+use crate::config::{avd_home_dir, avd_name_for_api, system_image_rel_path, AppSettings};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub fn avd_dir_path(api_level: u32) -> PathBuf {
+    avd_home_dir().join(format!("{}.avd", avd_name_for_api(api_level)))
+}
+
+pub fn avd_ini_path(api_level: u32) -> PathBuf {
+    avd_home_dir().join(format!("{}.ini", avd_name_for_api(api_level)))
+}
+
+pub fn build_avd_config_ini(settings: &AppSettings) -> String {
+    let sysdir = format!("{}/", system_image_rel_path(settings.api_level));
+    let (w, h) = if settings.landscape {
+        (
+            settings.resolution.height.max(settings.resolution.width),
+            settings.resolution.height.min(settings.resolution.width),
+        )
+    } else {
+        (
+            settings.resolution.width.min(settings.resolution.height),
+            settings.resolution.width.max(settings.resolution.height),
+        )
+    };
+    let audio_out = if settings.enable_audio { "yes" } else { "no" };
+    let fastboot = if settings.use_quick_boot { "yes" } else { "no" };
+    let avd_name = avd_name_for_api(settings.api_level);
+
+    format!(
+        "AvdId={avd_name}
+PlayStore.enabled=true
+abi.type=x86_64
+avd.ini.displayname=AndroidLite API {api}
+avd.ini.encoding=UTF-8
+disk.dataPartition.size=8192M
+fastboot.chosenSnapshotFile=
+fastboot.forceChosenSnapshotBoot=no
+fastboot.forceColdBoot={cold}
+fastboot.forceFastBoot={fastboot}
+hw.accelerometer=yes
+hw.arc=false
+hw.audioInput=no
+hw.audioOutput={audio_out}
+hw.battery=yes
+hw.camera.back=none
+hw.camera.front=none
+hw.cpu.arch=x86_64
+hw.cpu.ncore={cores}
+hw.dPad=no
+hw.device.name=pixel_6
+hw.gps=yes
+hw.gpu.enabled=yes
+hw.gpu.mode=host
+hw.initialOrientation={orient}
+hw.keyboard=yes
+hw.lcd.density={dpi}
+hw.lcd.height={h}
+hw.lcd.width={w}
+hw.mainKeys=no
+hw.ramSize={ram}
+hw.sdCard=no
+hw.sensors.orientation=yes
+hw.sensors.proximity=no
+hw.trackBall=no
+image.sysdir.1={sysdir}
+runtime.network.latency=none
+runtime.network.speed=full
+showDeviceFrame=no
+skin.dynamic=yes
+skin.name={w}x{h}
+skin.path=_no_skin
+tag.display=Google Play
+tag.id=google_apis_playstore
+vm.heapSize=512
+",
+        avd_name = avd_name,
+        api = settings.api_level,
+        cold = if settings.use_quick_boot { "no" } else { "yes" },
+        fastboot = fastboot,
+        audio_out = audio_out,
+        cores = settings.cpu_cores,
+        orient = if settings.landscape {
+            "landscape"
+        } else {
+            "portrait"
+        },
+        dpi = settings.resolution.dpi,
+        h = h,
+        w = w,
+        ram = settings.ram_mb,
+        sysdir = sysdir
+    )
+}
+
+/// Ensures the AVD directory, root .ini, and config.ini exist and reflect current settings.
+pub fn ensure_avd(settings: &AppSettings) -> Result<String, String> {
+    let sdk_root = Path::new(&settings.sdk_root);
+    let sys_img_dir = sdk_root.join(system_image_rel_path(settings.api_level));
+    if !sys_img_dir.join("system.img").exists() {
+        return Err(format!(
+            "Android API {} Play Store 시스템 이미지를 찾을 수 없습니다: {}",
+            settings.api_level,
+            sys_img_dir.display()
+        ));
+    }
+
+    let avd_home = avd_home_dir();
+    fs::create_dir_all(&avd_home).map_err(|e| format!("AVD 홈 생성 실패: {}", e))?;
+
+    let avd_name = avd_name_for_api(settings.api_level);
+    let avd_dir = avd_dir_path(settings.api_level);
+    fs::create_dir_all(&avd_dir).map_err(|e| format!("AVD 디렉터리 생성 실패: {}", e))?;
+
+    let root_ini = format!(
+        "avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget=android-{}\n",
+        avd_dir.to_string_lossy(),
+        avd_name,
+        settings.api_level
+    );
+    fs::write(avd_ini_path(settings.api_level), root_ini)
+        .map_err(|e| format!("AVD .ini 저장 실패: {}", e))?;
+
+    let config_ini = build_avd_config_ini(settings);
+    fs::write(avd_dir.join("config.ini"), config_ini)
+        .map_err(|e| format!("AVD config.ini 저장 실패: {}", e))?;
+
+    Ok(avd_name)
+}
+
+pub fn wipe_quick_boot_snapshot(api_level: u32) -> Result<(), String> {
+    let snap_dir = avd_dir_path(api_level).join("snapshots").join("default_boot");
+    if snap_dir.exists() {
+        fs::remove_dir_all(&snap_dir).map_err(|e| format!("스냅샷 삭제 실패: {}", e))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_valid_playstore_config_ini() {
+        let mut s = AppSettings::default();
+        s.api_level = 33;
+        s.ram_mb = 3072;
+        s.cpu_cores = 4;
+        let ini = build_avd_config_ini(&s);
+        assert!(ini.contains("PlayStore.enabled=true"));
+        assert!(ini.contains("tag.id=google_apis_playstore"));
+        assert!(ini.contains("hw.ramSize=3072"));
+        assert!(ini.contains("hw.cpu.ncore=4"));
+        assert!(ini.contains("hw.gpu.mode=host"));
+        assert!(ini.contains("skin.path=_no_skin"));
+        assert!(ini.contains("image.sysdir.1=system-images/android-33/google_apis_playstore/x86_64/"));
+    }
+}

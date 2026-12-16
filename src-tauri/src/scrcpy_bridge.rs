@@ -1,0 +1,342 @@
+use crate::adb;
+use crate::config::{adb_binary, scrcpy_server_path, SCRCPY_VERSION};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Stdio;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::{Child, Command};
+use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::Message;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const SCRCPY_REMOTE_PATH: &str = "/data/local/tmp/scrcpy-server.jar";
+const SCRCPY_LOCAL_PORT: u16 = 27183;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamInfo {
+    pub ws_url: String,
+    pub width: u32,
+    pub height: u32,
+    pub device_name: String,
+}
+
+pub struct ScrcpySession {
+    pub info: StreamInfo,
+    server_child: Child,
+    shutdown_tx: broadcast::Sender<()>,
+}
+
+impl ScrcpySession {
+    pub async fn stop(mut self) {
+        let _ = self.shutdown_tx.send(());
+        let _ = self.server_child.kill().await;
+    }
+}
+
+/// Encodes a scrcpy v3 INJECT_TOUCH_EVENT packet (32 bytes)
+#[allow(dead_code)]
+pub fn encode_touch_packet(
+    action: u8,
+    pointer_id: u64,
+    x: i32,
+    y: i32,
+    screen_width: u16,
+    screen_height: u16,
+    pressed: bool,
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(32);
+    buf.push(2u8); // SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT
+    buf.push(action);
+    buf.extend_from_slice(&pointer_id.to_be_bytes());
+    buf.extend_from_slice(&x.to_be_bytes());
+    buf.extend_from_slice(&y.to_be_bytes());
+    buf.extend_from_slice(&screen_width.to_be_bytes());
+    buf.extend_from_slice(&screen_height.to_be_bytes());
+    let pressure: u16 = if pressed { 0xFFFF } else { 0 };
+    buf.extend_from_slice(&pressure.to_be_bytes());
+    let action_btn: u32 = 1; // AMOTION_EVENT_BUTTON_PRIMARY
+    let buttons: u32 = if pressed { 1 } else { 0 };
+    buf.extend_from_slice(&action_btn.to_be_bytes());
+    buf.extend_from_slice(&buttons.to_be_bytes());
+    buf
+}
+
+async fn connect_scrcpy_sockets(port: u16) -> Result<(TcpStream, TcpStream), String> {
+    let addr = format!("127.0.0.1:{}", port);
+    let mut last_err = String::new();
+
+    for _ in 0..35 {
+        match TcpStream::connect(&addr).await {
+            Ok(mut video_stream) => {
+                // With tunnel_forward=true, scrcpy-server sends 1 dummy byte on the first socket
+                let mut dummy = [0u8; 1];
+                match tokio::time::timeout(
+                    tokio::time::Duration::from_millis(600),
+                    video_stream.read_exact(&mut dummy),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => {
+                        let control_stream = TcpStream::connect(&addr)
+                            .await
+                            .map_err(|e| format!("scrcpy 제어 소켓 연결 실패: {}", e))?;
+                        return Ok((video_stream, control_stream));
+                    }
+                    Ok(Err(e)) => {
+                        last_err = e.to_string();
+                    }
+                    Err(_) => {
+                        last_err = "scrcpy handshake timeout".to_string();
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = e.to_string();
+            }
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+    }
+
+    Err(format!("scrcpy-server 연결 실패: {}", last_err))
+}
+
+pub async fn start_scrcpy_bridge(
+    sdk_root: &Path,
+    serial: &str,
+    max_fps: u32,
+    video_bit_rate: u32,
+) -> Result<ScrcpySession, String> {
+    let server_jar = scrcpy_server_path();
+    if !server_jar.exists() {
+        return Err(format!(
+            "scrcpy-server 파일이 없습니다: {}",
+            server_jar.display()
+        ));
+    }
+
+    // 1. Push scrcpy-server to device
+    let jar_str = server_jar.to_string_lossy().to_string();
+    adb::run_adb(sdk_root, Some(serial), &["push", &jar_str, SCRCPY_REMOTE_PATH]).await?;
+
+    // 2. Forward local TCP port to scrcpy abstract socket
+    let tcp_spec = format!("tcp:{}", SCRCPY_LOCAL_PORT);
+    let _ = adb::run_adb(sdk_root, Some(serial), &["forward", "--remove", &tcp_spec]).await;
+    adb::run_adb(
+        sdk_root,
+        Some(serial),
+        &["forward", &tcp_spec, "localabstract:scrcpy"],
+    )
+    .await?;
+
+    // 3. Launch scrcpy-server via adb shell
+    let server_cmd = format!(
+        "CLASSPATH={jar} app_process / com.genymobile.scrcpy.Server {ver} \
+         tunnel_forward=true audio=false control=true video_codec=h264 \
+         max_fps={fps} video_bit_rate={bitrate} \
+         send_device_meta=true send_codec_meta=true send_frame_meta=true \
+         cleanup=false",
+        jar = SCRCPY_REMOTE_PATH,
+        ver = SCRCPY_VERSION,
+        fps = max_fps,
+        bitrate = video_bit_rate
+    );
+
+    let mut cmd = Command::new(adb_binary(sdk_root));
+    cmd.args(["-s", serial, "shell", &server_cmd])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let server_child = cmd
+        .spawn()
+        .map_err(|e| format!("scrcpy-server 실행 실패: {}", e))?;
+
+    // 4. Connect video & control sockets
+    let (mut video_stream, control_stream) = connect_scrcpy_sockets(SCRCPY_LOCAL_PORT).await?;
+
+    // Read 64-byte device name + 12-byte codec header (codec_id, width, height)
+    let mut name_buf = [0u8; 64];
+    video_stream
+        .read_exact(&mut name_buf)
+        .await
+        .map_err(|e| format!("디바이스 메타데이터 읽기 실패: {}", e))?;
+    let device_name = String::from_utf8_lossy(&name_buf)
+        .trim_end_matches('\0')
+        .to_string();
+
+    let mut codec_hdr = [0u8; 12];
+    video_stream
+        .read_exact(&mut codec_hdr)
+        .await
+        .map_err(|e| format!("코덱 헤더 읽기 실패: {}", e))?;
+    let width = u32::from_be_bytes([codec_hdr[4], codec_hdr[5], codec_hdr[6], codec_hdr[7]]);
+    let height = u32::from_be_bytes([codec_hdr[8], codec_hdr[9], codec_hdr[10], codec_hdr[11]]);
+
+    // 5. Bind local WebSocket server for Tauri WebView
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("로컬 WS 바인드 실패: {}", e))?;
+    let ws_port = listener
+        .local_addr()
+        .map_err(|e| format!("로컬 주소 확인 실패: {}", e))?
+        .port();
+    let ws_url = format!("ws://127.0.0.1:{}", ws_port);
+
+    let (shutdown_tx, _) = broadcast::channel::<()>(4);
+    let (frame_tx, _) = broadcast::channel::<Vec<u8>>(64);
+    let (ctrl_tx, mut ctrl_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(128);
+
+    // Cache latest SPS/PPS config packet so newly connecting WebSocket clients immediately decode
+    let latest_config = std::sync::Arc::new(tokio::sync::RwLock::new(None::<Vec<u8>>));
+    let latest_config_writer = latest_config.clone();
+
+    // Task A: Read H.264 packets from scrcpy video socket -> broadcast to WS clients
+    let frame_tx_clone = frame_tx.clone();
+    let mut shutdown_rx_video = shutdown_tx.subscribe();
+    tokio::spawn(async move {
+        let mut hdr = [0u8; 12];
+        loop {
+            tokio::select! {
+                _ = shutdown_rx_video.recv() => break,
+                res = video_stream.read_exact(&mut hdr) => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let pts_flags = u64::from_be_bytes([
+                        hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7],
+                    ]);
+                    let size = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+                    if size == 0 || size > 16 * 1024 * 1024 {
+                        break;
+                    }
+                    let mut payload = vec![0u8; size];
+                    if video_stream.read_exact(&mut payload).await.is_err() {
+                        break;
+                    }
+
+                    let is_config = (pts_flags & (1u64 << 63)) != 0;
+                    let is_keyframe = (pts_flags & (1u64 << 62)) != 0;
+                    let pts_us = pts_flags & 0x3FFF_FFFF_FFFF_FFFF;
+
+                    let mut packet = Vec::with_capacity(9 + size);
+                    let mut flags: u8 = 0;
+                    if is_config { flags |= 1; }
+                    if is_keyframe { flags |= 2; }
+                    packet.push(flags);
+                    packet.extend_from_slice(&pts_us.to_be_bytes());
+                    packet.extend_from_slice(&payload);
+
+                    if is_config {
+                        *latest_config_writer.write().await = Some(packet.clone());
+                    }
+                    let _ = frame_tx_clone.send(packet);
+                }
+            }
+        }
+    });
+
+    // Task B: Forward control packets from WS clients -> scrcpy control socket
+    let mut control_writer = control_stream;
+    let mut shutdown_rx_ctrl = shutdown_tx.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_rx_ctrl.recv() => break,
+                Some(bytes) = ctrl_rx.recv() => {
+                    if control_writer.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Task C: Accept WebSocket connections from frontend
+    let info = StreamInfo {
+        ws_url: ws_url.clone(),
+        width,
+        height,
+        device_name: device_name.clone(),
+    };
+    let meta_json = serde_json::json!({
+        "type": "meta",
+        "width": width,
+        "height": height,
+        "deviceName": device_name
+    })
+    .to_string();
+
+    let mut shutdown_rx_ws = shutdown_tx.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_rx_ws.recv() => break,
+                Ok((tcp, _)) = listener.accept() => {
+                    let meta = meta_json.clone();
+                    let mut frame_rx = frame_tx.subscribe();
+                    let ctrl_sender = ctrl_tx.clone();
+                    let cfg_cache = latest_config.clone();
+
+                    tokio::spawn(async move {
+                        let Ok(ws) = tokio_tungstenite::accept_async(tcp).await else {
+                            return;
+                        };
+                        let (mut ws_write, mut ws_read) = ws.split();
+
+                        if ws_write.send(Message::Text(meta.into())).await.is_err() {
+                            return;
+                        }
+                        if let Some(cfg) = cfg_cache.read().await.clone() {
+                            let _ = ws_write.send(Message::Binary(cfg.into())).await;
+                        }
+
+                        let write_task = tokio::spawn(async move {
+                            while let Ok(pkt) = frame_rx.recv().await {
+                                if ws_write.send(Message::Binary(pkt.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        });
+
+                        while let Some(Ok(msg)) = ws_read.next().await {
+                            if let Message::Binary(data) = msg {
+                                let _ = ctrl_sender.send(data.to_vec()).await;
+                            }
+                        }
+                        write_task.abort();
+                    });
+                }
+            }
+        }
+    });
+
+    Ok(ScrcpySession {
+        info,
+        server_child,
+        shutdown_tx,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_scrcpy_touch_packet_correctly() {
+        let pkt = encode_touch_packet(0, 0xFFFF_FFFF_FFFF_FFFE, 360, 640, 720, 1280, true);
+        assert_eq!(pkt.len(), 32);
+        assert_eq!(pkt[0], 2); // touch type
+        assert_eq!(pkt[1], 0); // ACTION_DOWN
+        assert_eq!(i32::from_be_bytes([pkt[10], pkt[11], pkt[12], pkt[13]]), 360);
+        assert_eq!(i32::from_be_bytes([pkt[14], pkt[15], pkt[16], pkt[17]]), 640);
+        assert_eq!(u16::from_be_bytes([pkt[18], pkt[19]]), 720);
+        assert_eq!(u16::from_be_bytes([pkt[20], pkt[21]]), 1280);
+        assert_eq!(u16::from_be_bytes([pkt[22], pkt[23]]), 0xFFFF);
+    }
+}
