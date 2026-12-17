@@ -38,9 +38,9 @@ All commands below match `package.json`, `src-tauri/Cargo.toml`, and `.github/wo
 
 - **Trigger**: Pushing a tag matching `v*` (e.g., `v0.2.0`) or manual `workflow_dispatch`.
 - **Matrix Runners**:
-  - `windows-latest` → `--bundles nsis,msi` (`.exe` NSIS & `.msi`)
-  - `macos-latest` (`aarch64-apple-darwin`) → `--bundles dmg` (Apple Silicon `.dmg`)
-  - `macos-latest` (`x86_64-apple-darwin`) → `--bundles dmg` (Intel Mac `.dmg`)
+  - `windows-latest` → `--bundles nsis,msi` (`Droidy_<ver>_windows-x64-setup.exe`, `Droidy_<ver>_windows-x64.msi`)
+  - `macos-latest` (`aarch64-apple-darwin`) → `--bundles dmg` (`Droidy_<ver>_macOS-apple-silicon.dmg`, pure Apple Silicon `arm64`, zero Rosetta)
+  - `macos-latest` (`x86_64-apple-darwin`) → `--bundles dmg` (`Droidy_<ver>_macOS-intel.dmg`)
 - **Steps**:
   1. Checkout repository, set up Node 20 (with `npm` cache) and Rust stable (with target + `swatinem/rust-cache@v2`).
   2. `npm ci`

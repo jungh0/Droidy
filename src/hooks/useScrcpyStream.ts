@@ -9,24 +9,108 @@ interface UseScrcpyStreamResult {
   sendControl: (packet: Uint8Array) => void;
 }
 
-function parseAvcCodecString(spsData: Uint8Array): string {
-  // Find Annex-B start code (00 00 00 01 or 00 00 01) followed by SPS NAL (type 7)
-  for (let i = 0; i < spsData.length - 5; i++) {
-    const is4 =
-      spsData[i] === 0 &&
-      spsData[i + 1] === 0 &&
-      spsData[i + 2] === 0 &&
-      spsData[i + 3] === 1;
-    const is3 =
-      spsData[i] === 0 && spsData[i + 1] === 0 && spsData[i + 2] === 1;
-    if (is4 || is3) {
-      const offset = i + (is4 ? 4 : 3);
-      if (offset + 3 < spsData.length && (spsData[offset] & 0x1f) === 7) {
-        const profile = spsData[offset + 1].toString(16).padStart(2, "0");
-        const compat = spsData[offset + 2].toString(16).padStart(2, "0");
-        const level = spsData[offset + 3].toString(16).padStart(2, "0");
-        return `avc1.${profile}${compat}${level}`;
+function splitAnnexBNalUnits(data: Uint8Array): Uint8Array[] {
+  const units: Uint8Array[] = [];
+  const len = data.length;
+  let i = 0;
+
+  const findStartCode = (from: number): { pos: number; size: number } | null => {
+    for (let idx = from; idx < len - 2; idx++) {
+      if (data[idx] === 0 && data[idx + 1] === 0) {
+        if (idx + 3 < len && data[idx + 2] === 0 && data[idx + 3] === 1) {
+          return { pos: idx, size: 4 };
+        }
+        if (data[idx + 2] === 1) {
+          return { pos: idx, size: 3 };
+        }
       }
+    }
+    return null;
+  };
+
+  let cur = findStartCode(i);
+  while (cur) {
+    const nalStart = cur.pos + cur.size;
+    const next = findStartCode(nalStart);
+    const nalEnd = next ? next.pos : len;
+    if (nalEnd > nalStart) {
+      units.push(data.subarray(nalStart, nalEnd));
+    }
+    cur = next;
+  }
+
+  return units;
+}
+
+function buildAvcC(
+  spsList: Uint8Array[],
+  ppsList: Uint8Array[]
+): { codec: string; description: Uint8Array } | null {
+  if (spsList.length === 0 || ppsList.length === 0) return null;
+  const sps0 = spsList[0];
+  if (sps0.length < 4) return null;
+
+  const profile = sps0[1].toString(16).padStart(2, "0");
+  const compat = sps0[2].toString(16).padStart(2, "0");
+  const level = sps0[3].toString(16).padStart(2, "0");
+  const codec = `avc1.${profile}${compat}${level}`;
+
+  let totalLen = 7;
+  for (const s of spsList) totalLen += 2 + s.length;
+  for (const p of ppsList) totalLen += 2 + p.length;
+
+  const out = new Uint8Array(totalLen);
+  let off = 0;
+  out[off++] = 1; // configurationVersion
+  out[off++] = sps0[1]; // AVCProfileIndication
+  out[off++] = sps0[2]; // profile_compatibility
+  out[off++] = sps0[3]; // AVCLevelIndication
+  out[off++] = 0xff; // 4-byte NAL length size
+  out[off++] = 0xe0 | (spsList.length & 0x1f);
+  for (const s of spsList) {
+    out[off++] = (s.length >> 8) & 0xff;
+    out[off++] = s.length & 0xff;
+    out.set(s, off);
+    off += s.length;
+  }
+  out[off++] = ppsList.length & 0xff;
+  for (const p of ppsList) {
+    out[off++] = (p.length >> 8) & 0xff;
+    out[off++] = p.length & 0xff;
+    out.set(p, off);
+    off += p.length;
+  }
+
+  return { codec, description: out };
+}
+
+function annexBToAvcc(data: Uint8Array): Uint8Array | null {
+  const units = splitAnnexBNalUnits(data);
+  if (units.length === 0) return null;
+
+  let total = 0;
+  for (const u of units) total += 4 + u.length;
+
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  let off = 0;
+  for (const u of units) {
+    view.setUint32(off, u.length, false);
+    off += 4;
+    out.set(u, off);
+    off += u.length;
+  }
+  return out;
+}
+
+function parseAvcCodecString(spsData: Uint8Array): string {
+  const units = splitAnnexBNalUnits(spsData);
+  for (const u of units) {
+    if (u.length >= 4 && (u[0] & 0x1f) === 7) {
+      const profile = u[1].toString(16).padStart(2, "0");
+      const compat = u[2].toString(16).padStart(2, "0");
+      const level = u[3].toString(16).padStart(2, "0");
+      return `avc1.${profile}${compat}${level}`;
     }
   }
   return "avc1.42E01F";
@@ -66,6 +150,9 @@ export function useScrcpyStream(
     setError(null);
     let closed = false;
     let spsPps: Uint8Array | null = null;
+    let cachedSps: Uint8Array[] = [];
+    let cachedPps: Uint8Array[] = [];
+    let useAvcc = false;
     let decoderConfigured = false;
     let waitingForKeyframe = true;
 
@@ -145,13 +232,50 @@ export function useScrcpyStream(
 
       if (isConfig) {
         spsPps = new Uint8Array(payload);
+        const configUnits = splitAnnexBNalUnits(spsPps);
+        const spsInPkt = configUnits.filter((u) => (u[0] & 0x1f) === 7);
+        const ppsInPkt = configUnits.filter((u) => (u[0] & 0x1f) === 8);
+        if (spsInPkt.length > 0) cachedSps = spsInPkt.map((u) => new Uint8Array(u));
+        if (ppsInPkt.length > 0) cachedPps = ppsInPkt.map((u) => new Uint8Array(u));
+
+        // Reset an already-configured decoder before applying a new SPS/PPS
+        // (essential on macOS WKWebView/VideoToolbox when rotating portrait <-> landscape).
+        if (decoderConfigured && decoder.state === "configured") {
+          try {
+            decoder.reset();
+          } catch (err) {
+            console.warn("Decoder reset before reconfigure failed:", err);
+          }
+          decoderConfigured = false;
+        }
+        if (decoder.state === "closed") return;
+
+        const avcC = buildAvcC(cachedSps, cachedPps);
+        if (avcC) {
+          try {
+            decoder.configure({
+              codec: avcC.codec,
+              description: avcC.description,
+              hardwareAcceleration: "no-preference",
+              optimizeForLatency: true,
+            });
+            useAvcc = true;
+            decoderConfigured = true;
+            waitingForKeyframe = true;
+            return;
+          } catch (err) {
+            console.warn("AVCC decoder configure failed, falling back to Annex-B:", err);
+          }
+        }
+
         const codec = parseAvcCodecString(spsPps);
         try {
           decoder.configure({
             codec,
-            hardwareAcceleration: "prefer-hardware",
+            hardwareAcceleration: "no-preference",
             optimizeForLatency: true,
           });
+          useAvcc = false;
           decoderConfigured = true;
           waitingForKeyframe = true;
         } catch (err) {
@@ -164,7 +288,14 @@ export function useScrcpyStream(
       if (waitingForKeyframe && !isKeyframe) return;
 
       let chunkData: Uint8Array = payload;
-      if (isKeyframe && spsPps) {
+      if (useAvcc) {
+        const avcc = annexBToAvcc(payload);
+        if (!avcc) return;
+        chunkData = avcc;
+        if (isKeyframe) {
+          waitingForKeyframe = false;
+        }
+      } else if (isKeyframe && spsPps) {
         const merged = new Uint8Array(spsPps.length + payload.length);
         merged.set(spsPps, 0);
         merged.set(payload, spsPps.length);

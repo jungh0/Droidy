@@ -1,4 +1,7 @@
-use crate::config::{adb_binary, emulator_binary, scrcpy_server_path, system_image_rel_path};
+use crate::config::{
+    adb_binary, emulator_arch_valid, emulator_binary, is_host_arm64, scrcpy_server_path,
+    system_image_rel_path,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -53,6 +56,10 @@ pub fn detect_existing_sdk() -> Option<PathBuf> {
             candidates.push(PathBuf::from(val));
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join("Library").join("Android").join("sdk"));
+    }
     if let Some(local) = dirs::data_local_dir() {
         candidates.push(local.join("Android").join("Sdk"));
     }
@@ -66,7 +73,7 @@ pub fn detect_existing_sdk() -> Option<PathBuf> {
 }
 
 pub fn inspect_sdk_components(sdk_root: &Path) -> SdkComponentsStatus {
-    let has_emulator = emulator_binary(sdk_root).exists();
+    let has_emulator = emulator_binary(sdk_root).exists() && emulator_arch_valid(sdk_root);
     let has_platform_tools = adb_binary(sdk_root).exists();
     let has_android_30 = sdk_root
         .join(system_image_rel_path(30))
@@ -257,8 +264,14 @@ pub fn run_preflight(current_sdk_root: &Path) -> PreflightReport {
         ));
     }
 
+    let host_arch = if is_host_arm64() {
+        "aarch64"
+    } else {
+        std::env::consts::ARCH
+    };
+
     PreflightReport {
-        os_name: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        os_name: format!("{} {}", std::env::consts::OS, host_arch),
         cpu_name,
         cpu_vendor,
         cpu_logical_cores,

@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Loader2, UploadCloud, Monitor } from "lucide-react";
 import {
   AppSettings,
@@ -68,6 +68,45 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
 }) => {
   const isPointerDownRef = useRef(false);
   const lastMoveSentRef = useRef(0);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      setStageSize((prev) =>
+        Math.abs(prev.w - rect.width) > 0.5 || Math.abs(prev.h - rect.height) > 0.5
+          ? { w: rect.width, h: rect.height }
+          : prev
+      );
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [lifecycle, settings.renderMode]);
+
+  const safeVideoW = Math.max(1, videoWidth);
+  const safeVideoH = Math.max(1, videoHeight);
+  const fittedStyle: React.CSSProperties =
+    stageSize.w > 0 && stageSize.h > 0
+      ? (() => {
+          const videoAspect = safeVideoW / safeVideoH;
+          const stageAspect = stageSize.w / stageSize.h;
+          if (stageAspect > videoAspect) {
+            const h = stageSize.h;
+            return { width: `${Math.round(h * videoAspect)}px`, height: `${Math.round(h)}px` };
+          }
+          const w = stageSize.w;
+          return { width: `${Math.round(w)}px`, height: `${Math.round(w / videoAspect)}px` };
+        })()
+      : {
+          aspectRatio: `${safeVideoW} / ${safeVideoH}`,
+          maxWidth: "100%",
+          maxHeight: "100%",
+        };
 
   const mapPointerCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -174,8 +213,8 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
       {/* Integrated WebCodecs Canvas */}
       {lifecycle === "running" && settings.renderMode === "integrated" && (
         <div
+          ref={stageRef}
           className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden"
-          style={{ containerType: "size" }}
         >
           <canvas
             ref={canvasRef}
@@ -187,12 +226,16 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
             onContextMenu={(e) => e.preventDefault()}
             onWheel={handleWheel}
             onKeyDown={handleKeyDown}
-            style={{
-              width: `min(100cqw, calc(100cqh * ${Math.max(1, videoWidth)} / ${Math.max(1, videoHeight)}))`,
-              height: `min(100cqh, calc(100cqw * ${Math.max(1, videoHeight)} / ${Math.max(1, videoWidth)}))`,
-            }}
+            style={fittedStyle}
             className="block outline-none cursor-pointer bg-black touch-none select-none"
           />
+          {errorMessage && (
+            <div className="absolute inset-4 flex items-center justify-center pointer-events-none z-10">
+              <div className="max-w-xs p-4 rounded-2xl bg-[#18181c]/95 border border-rose-500/40 text-xs text-rose-200 leading-relaxed text-center shadow-2xl break-words whitespace-pre-wrap">
+                {errorMessage}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

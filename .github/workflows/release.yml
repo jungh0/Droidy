@@ -21,14 +21,17 @@ jobs:
             platform: windows-latest
             rust_target: ''
             tauri_args: --bundles nsis,msi
-          - label: macOS Apple Silicon (arm64)
+            asset_pattern: '[name]_[version]_windows-x64[setup][ext]'
+          - label: macOS Apple Silicon (M1-M4)
             platform: macos-latest
             rust_target: aarch64-apple-darwin
             tauri_args: --bundles dmg --target aarch64-apple-darwin
-          - label: macOS Intel (x64)
+            asset_pattern: '[name]_[version]_macOS-apple-silicon[ext]'
+          - label: macOS Intel
             platform: macos-latest
             rust_target: x86_64-apple-darwin
             tauri_args: --bundles dmg --target x86_64-apple-darwin
+            asset_pattern: '[name]_[version]_macOS-intel[ext]'
 
     steps:
       - name: Checkout repository
@@ -70,9 +73,9 @@ jobs:
             Ultra-lightweight open-source Android emulator with Google Play Store built in — no Android Studio, no Java, no ads.
 
             ### Downloads
-            - **Windows**: `.exe` (NSIS Installer, recommended) or `.msi`
-            - **macOS (Apple Silicon M1–M4)**: `_aarch64.dmg` (uses native `arm64-v8a` Play Store images + Apple Hypervisor.framework)
-            - **macOS (Intel)**: `_x64.dmg`
+            - **Windows (64-bit)**: `Droidy___VERSION___windows-x64-setup.exe` (recommended) or `Droidy___VERSION___windows-x64.msi`
+            - **macOS Apple Silicon (M1–M4)**: `Droidy___VERSION___macOS-apple-silicon.dmg` (native `arm64`, zero Rosetta, uses `arm64-v8a` Play Store images + Apple Hypervisor.framework)
+            - **macOS Intel**: `Droidy___VERSION___macOS-intel.dmg`
 
             > **macOS First Launch Note**: Because open-source builds are not Apple-notarized, run `xattr -cr /Applications/Droidy.app` once after dragging Droidy to Applications (or Right-click → Open).
 
@@ -81,4 +84,5 @@ jobs:
             - **macOS**: macOS 13.3+ (Ventura or newer, built-in **Hypervisor.framework** — no driver install required)
           releaseDraft: false
           prerelease: false
+          assetNamePattern: ${{ matrix.asset_pattern }}
           args: ${{ matrix.tauri_args }}

@@ -115,25 +115,82 @@ pub fn avd_name_for_api(api_level: u32) -> String {
     format!("{}_API{}", DEFAULT_AVD_PREFIX, api_level)
 }
 
-pub fn host_abi() -> &'static str {
+pub fn is_host_arm64() -> bool {
     #[cfg(target_arch = "aarch64")]
     {
-        "arm64-v8a"
+        true
     }
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
     {
+        use std::process::Command;
+        use std::sync::OnceLock;
+        static ARM64: OnceLock<bool> = OnceLock::new();
+        *ARM64.get_or_init(|| {
+            let opt_arm64 = Command::new("sysctl")
+                .args(["-n", "hw.optional.arm64"])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+                .unwrap_or(false);
+            if opt_arm64 {
+                return true;
+            }
+            Command::new("sysctl")
+                .args(["-n", "sysctl.proc_translated"])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+                .unwrap_or(false)
+        })
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+pub fn host_abi() -> &'static str {
+    if is_host_arm64() {
+        "arm64-v8a"
+    } else {
         "x86_64"
     }
 }
 
 pub fn host_hw_cpu_arch() -> &'static str {
-    #[cfg(target_arch = "aarch64")]
-    {
+    if is_host_arm64() {
         "arm64"
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
+    } else {
         "x86_64"
+    }
+}
+
+pub fn host_sdk_arch() -> &'static str {
+    if is_host_arm64() {
+        "aarch64"
+    } else {
+        "x64"
+    }
+}
+
+pub fn emulator_arch_valid(sdk_root: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let expected_qemu_dir = if is_host_arm64() {
+            "darwin-aarch64"
+        } else {
+            "darwin-x86_64"
+        };
+        sdk_root
+            .join("emulator")
+            .join("qemu")
+            .join(expected_qemu_dir)
+            .exists()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = sdk_root;
+        true
     }
 }
 
@@ -186,4 +243,55 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
     fs::write(&path, json).map_err(|e| format!("Failed to write settings: {}", e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_arch_helpers_are_consistent() {
+        if is_host_arm64() {
+            assert_eq!(host_abi(), "arm64-v8a");
+            assert_eq!(host_hw_cpu_arch(), "arm64");
+            assert_eq!(host_sdk_arch(), "aarch64");
+        } else {
+            assert_eq!(host_abi(), "x86_64");
+            assert_eq!(host_hw_cpu_arch(), "x86_64");
+            assert_eq!(host_sdk_arch(), "x64");
+        }
+    }
+
+    #[test]
+    fn validates_macos_emulator_arch_directory() {
+        let tmp = std::env::temp_dir().join(format!("droidy_cfg_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        #[cfg(target_os = "macos")]
+        {
+            let wrong_dir = if is_host_arm64() {
+                "darwin-x86_64"
+            } else {
+                "darwin-aarch64"
+            };
+            let right_dir = if is_host_arm64() {
+                "darwin-aarch64"
+            } else {
+                "darwin-x86_64"
+            };
+            fs::create_dir_all(tmp.join("emulator").join("qemu").join(wrong_dir)).unwrap();
+            assert!(!emulator_arch_valid(&tmp));
+
+            fs::create_dir_all(tmp.join("emulator").join("qemu").join(right_dir)).unwrap();
+            assert!(emulator_arch_valid(&tmp));
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(emulator_arch_valid(&tmp));
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

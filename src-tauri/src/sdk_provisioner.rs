@@ -1,4 +1,6 @@
-use crate::config::{host_abi, scrcpy_server_path, SCRCPY_VERSION};
+use crate::config::{
+    default_isolated_sdk_dir, host_abi, host_sdk_arch, scrcpy_server_path, SCRCPY_VERSION,
+};
 use crate::preflight::inspect_sdk_components;
 use futures_util::StreamExt;
 use quick_xml::events::Event;
@@ -374,11 +376,7 @@ pub async fn provision_sdk(
     } else {
         Some("linux")
     };
-    let host_arch = if cfg!(target_arch = "aarch64") {
-        Some("aarch64")
-    } else {
-        Some("x64")
-    };
+    let host_arch = Some(host_sdk_arch());
 
     // 1. Fetch main repository XML if emulator or platform-tools missing
     if !status.has_platform_tools || !status.has_emulator {
@@ -437,6 +435,10 @@ pub async fn provision_sdk(
             )
             .await?;
             emit_progress(&app, "emulator", "Emulator 엔진 압축 해제 중...", 1, 1, "extracting");
+            let emu_dir = sdk_root.join("emulator");
+            if emu_dir.exists() {
+                let _ = fs::remove_dir_all(&emu_dir);
+            }
             let dest = sdk_root.clone();
             let zp = zip_path.clone();
             tokio::task::spawn_blocking(move || extract_zip_sync(&zp, &dest))
@@ -497,6 +499,13 @@ pub async fn provision_sdk(
             .join("system-images")
             .join(format!("android-{}", api_level))
             .join("google_apis_playstore");
+        if sdk_root == default_isolated_sdk_dir() {
+            let opposite_abi = if abi == "arm64-v8a" { "x86_64" } else { "arm64-v8a" };
+            let stale_abi_dir = dest.join(opposite_abi);
+            if stale_abi_dir.exists() {
+                let _ = fs::remove_dir_all(&stale_abi_dir);
+            }
+        }
         let zp = zip_path.clone();
         tokio::task::spawn_blocking(move || extract_zip_sync(&zp, &dest))
             .await

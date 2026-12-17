@@ -2,7 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import {
+  currentMonitor,
+  getCurrentWindow,
+  LogicalPosition,
+  LogicalSize,
+} from "@tauri-apps/api/window";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { CheckCircle2, AlertCircle } from "lucide-react";
 import {
@@ -53,37 +58,144 @@ export const App: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const autoBootAttemptedRef = useRef(false);
   const suppressSnapRef = useRef(false);
+  const suppressTimerRef = useRef<number | undefined>(undefined);
+  const lastStreamLandscapeRef = useRef<boolean | null>(null);
   const { connected, fps, videoWidth, videoHeight, error: streamError, sendControl } =
     useScrcpyStream(streamInfo?.wsUrl ?? null, canvasRef);
 
   const CHROME_TOP_HEIGHT = 36;
   const CHROME_SIDE_WIDTH = 42;
+  const MIN_WINDOW_WIDTH = 400;
+  const MIN_WINDOW_HEIGHT = 340;
 
-  const resizeWindowForOrientation = useCallback(async (landscape: boolean, forceUnmaximize = false) => {
-    try {
-      const win = getCurrentWindow();
-      if (await win.isMaximized()) {
-        if (!forceUnmaximize) return;
-        try {
-          await win.unmaximize();
-        } catch {
-          await win.toggleMaximize();
-        }
-        await new Promise((r) => window.setTimeout(r, 80));
-      }
-      const width = landscape ? 960 : 500;
-      const height = landscape ? 552 : 850;
-      suppressSnapRef.current = true;
-      await win.setSize(new LogicalSize(width, height));
-      window.setTimeout(() => {
-        suppressSnapRef.current = false;
-      }, 300);
-    } catch {
-      suppressSnapRef.current = false;
+  const suppressSnapFor = useCallback((ms: number) => {
+    suppressSnapRef.current = true;
+    if (suppressTimerRef.current) {
+      window.clearTimeout(suppressTimerRef.current);
     }
+    suppressTimerRef.current = window.setTimeout(() => {
+      suppressSnapRef.current = false;
+      suppressTimerRef.current = undefined;
+    }, ms);
   }, []);
 
-  // Keep window resized cleanly to exact 16:9 (landscape) or 9:16 (portrait) aspect ratio
+  const resizeWindowForOrientation = useCallback(
+    async (landscape: boolean, forceUnmaximize = false) => {
+      try {
+        const win = getCurrentWindow();
+        if (await win.isMaximized()) {
+          if (!forceUnmaximize) return;
+          try {
+            await win.unmaximize();
+          } catch {
+            await win.toggleMaximize();
+          }
+          await new Promise((r) => window.setTimeout(r, 80));
+        }
+
+        const aspectWOverH = landscape ? 16 / 9 : 9 / 16;
+        let canvasW = landscape ? 918 : 458;
+        let canvasH = Math.round(canvasW / aspectWOverH);
+
+        const monitor = await currentMonitor().catch(() => null);
+        let workX = 0;
+        let workY = 0;
+        let maxW = 1400;
+        let maxH = 900;
+        if (monitor) {
+          const scale = monitor.scaleFactor || 1;
+          const area = monitor.workArea ?? { position: monitor.position, size: monitor.size };
+          workX = Math.round(area.position.x / scale);
+          workY = Math.round(area.position.y / scale);
+          maxW = Math.max(MIN_WINDOW_WIDTH, Math.floor(area.size.width / scale) - 24);
+          maxH = Math.max(MIN_WINDOW_HEIGHT, Math.floor(area.size.height / scale) - 24);
+        }
+
+        const maxCanvasW = Math.max(200, maxW - CHROME_SIDE_WIDTH);
+        const maxCanvasH = Math.max(200, maxH - CHROME_TOP_HEIGHT);
+        if (canvasW > maxCanvasW) {
+          canvasW = maxCanvasW;
+          canvasH = Math.round(canvasW / aspectWOverH);
+        }
+        if (canvasH > maxCanvasH) {
+          canvasH = maxCanvasH;
+          canvasW = Math.round(canvasH * aspectWOverH);
+        }
+
+        const width = Math.max(MIN_WINDOW_WIDTH, canvasW + CHROME_SIDE_WIDTH);
+        const height = Math.max(MIN_WINDOW_HEIGHT, canvasH + CHROME_TOP_HEIGHT);
+
+        suppressSnapFor(900);
+        await win.setSize(new LogicalSize(width, height));
+
+        // Keep the resized window inside the current monitor's usable work area (especially on macOS)
+        if (monitor) {
+          try {
+            const scale = monitor.scaleFactor || 1;
+            const pos = await win.outerPosition();
+            const curX = Math.round(pos.x / scale);
+            const curY = Math.round(pos.y / scale);
+            const maxX = workX + maxW + 24 - width;
+            const maxY = workY + maxH + 24 - height;
+            const nextX = Math.max(workX, Math.min(curX, maxX));
+            const nextY = Math.max(workY, Math.min(curY, maxY));
+            if (Math.abs(nextX - curX) > 2 || Math.abs(nextY - curY) > 2) {
+              await win.setPosition(new LogicalPosition(nextX, nextY));
+            }
+          } catch {
+            // ignore position clamp failures
+          }
+        }
+      } catch {
+        suppressSnapRef.current = false;
+      }
+    },
+    [suppressSnapFor]
+  );
+
+  // Sync window orientation automatically when Android stream rotates (app-driven or manual)
+  useEffect(() => {
+    if (
+      lifecycle !== "running" ||
+      !connected ||
+      settings?.renderMode !== "integrated" ||
+      videoWidth <= 0 ||
+      videoHeight <= 0
+    ) {
+      if (lifecycle !== "running") {
+        lastStreamLandscapeRef.current = null;
+      }
+      return;
+    }
+
+    const streamLandscape = videoWidth > videoHeight;
+    if (lastStreamLandscapeRef.current === null) {
+      lastStreamLandscapeRef.current = streamLandscape;
+      // Ensure window matches initial stream orientation if Android booted in landscape
+      if (streamLandscape && window.innerWidth < window.innerHeight) {
+        void resizeWindowForOrientation(true, false);
+      }
+      return;
+    }
+    if (lastStreamLandscapeRef.current !== streamLandscape) {
+      lastStreamLandscapeRef.current = streamLandscape;
+      setSettings((prev) =>
+        prev && prev.landscape !== streamLandscape
+          ? { ...prev, landscape: streamLandscape }
+          : prev
+      );
+      void resizeWindowForOrientation(streamLandscape, false);
+    }
+  }, [
+    lifecycle,
+    connected,
+    settings?.renderMode,
+    videoWidth,
+    videoHeight,
+    resizeWindowForOrientation,
+  ]);
+
+  // Keep manually resized window cleanly locked to the live stream aspect ratio
   useEffect(() => {
     if (
       lifecycle !== "running" ||
@@ -96,8 +208,7 @@ export const App: React.FC = () => {
     }
 
     const win = getCurrentWindow();
-    const isLandscape = videoWidth > videoHeight;
-    const aspectHOverW = isLandscape ? 9 / 16 : 16 / 9;
+    const aspectHOverW = videoHeight / videoWidth;
     let disposed = false;
     let timer: number | undefined;
 
@@ -110,22 +221,40 @@ export const App: React.FC = () => {
           if (await win.isMaximized()) return;
           const logicalW = window.innerWidth;
           const logicalH = window.innerHeight;
-          const canvasW = Math.max(200, logicalW - CHROME_SIDE_WIDTH);
-          const targetH = Math.max(
-            460,
-            Math.round(canvasW * aspectHOverW + CHROME_TOP_HEIGHT)
+          const monitor = await currentMonitor().catch(() => null);
+          const scale = monitor?.scaleFactor || 1;
+          const area = monitor?.workArea ?? (monitor ? { size: monitor.size } : null);
+          const maxH = area
+            ? Math.max(MIN_WINDOW_HEIGHT, Math.floor(area.size.height / scale) - 24)
+            : 1200;
+
+          let targetW = Math.max(MIN_WINDOW_WIDTH, logicalW);
+          let targetH = Math.round(
+            Math.max(200, targetW - CHROME_SIDE_WIDTH) * aspectHOverW + CHROME_TOP_HEIGHT
           );
-          if (Math.abs(targetH - logicalH) > 4) {
-            suppressSnapRef.current = true;
-            await win.setSize(new LogicalSize(logicalW, targetH));
-            window.setTimeout(() => {
-              suppressSnapRef.current = false;
-            }, 300);
+
+          if (targetH > maxH) {
+            targetH = maxH;
+            targetW = Math.max(
+              MIN_WINDOW_WIDTH,
+              Math.round((targetH - CHROME_TOP_HEIGHT) / aspectHOverW + CHROME_SIDE_WIDTH)
+            );
+          } else if (targetH < MIN_WINDOW_HEIGHT) {
+            targetH = MIN_WINDOW_HEIGHT;
+            targetW = Math.max(
+              MIN_WINDOW_WIDTH,
+              Math.round((targetH - CHROME_TOP_HEIGHT) / aspectHOverW + CHROME_SIDE_WIDTH)
+            );
+          }
+
+          if (Math.abs(targetH - logicalH) > 4 || Math.abs(targetW - logicalW) > 4) {
+            suppressSnapFor(350);
+            await win.setSize(new LogicalSize(targetW, targetH));
           }
         } catch {
           suppressSnapRef.current = false;
         }
-      }, 160);
+      }, 180);
     };
 
     window.addEventListener("resize", snapAspect);
@@ -134,7 +263,7 @@ export const App: React.FC = () => {
       if (timer) window.clearTimeout(timer);
       window.removeEventListener("resize", snapAspect);
     };
-  }, [lifecycle, connected, settings?.renderMode, videoWidth, videoHeight]);
+  }, [lifecycle, connected, settings?.renderMode, videoWidth, videoHeight, suppressSnapFor]);
 
   const locale = normalizeLocale(settings?.language);
   const t = getTranslations(locale);
@@ -381,6 +510,7 @@ export const App: React.FC = () => {
         : settings?.landscape ?? false;
     const targetLandscape = !currentlyLandscape;
     try {
+      lastStreamLandscapeRef.current = targetLandscape;
       const landscape = await invoke<boolean>("toggle_orientation", {
         landscape: targetLandscape,
       });
@@ -388,6 +518,7 @@ export const App: React.FC = () => {
       await resizeWindowForOrientation(landscape, true);
       showToast(landscape ? t.toastLandscape : t.toastPortrait);
     } catch (err) {
+      lastStreamLandscapeRef.current = currentlyLandscape;
       showToast(String(err), "error");
     }
   };

@@ -2,7 +2,7 @@
 
 ## System Boundaries
 
-Droidy runs as a single Windows desktop process (`Tauri v2` hosting Microsoft WebView2) that orchestrates local child processes (`emulator.exe` / `qemu-system-x86_64.exe`, `adb.exe`, and `scrcpy-server` inside the Android guest) and bridges H.264 video + input control over localhost loopback.
+Droidy runs as a single desktop process (`Tauri v2` hosting Microsoft WebView2 on Windows or WKWebView on macOS) that orchestrates local child processes (`emulator` / `qemu-system-*`, `adb`, and `scrcpy-server` inside the Android guest) and bridges H.264 video + input control over localhost loopback.
 
 ```mermaid
 flowchart LR
@@ -29,11 +29,11 @@ flowchart LR
 ### Backend (`src-tauri/src/`)
 - `main.rs` → calls `android_lite_lib::run()` (`windows_subsystem = "windows"` in release builds).
 - `lib.rs` → initializes `AppState` (`Mutex<AppSettings>`, `Mutex<Option<RunningEmulator>>`, `Mutex<Option<ScrcpySession>>`), registers 18 Tauri commands and `dialog` / `opener` plugins, and attaches `WindowEvent::CloseRequested` cleanup.
-- `config.rs` → owns `%LOCALAPPDATA%\Droidy` path resolution, `AppSettings` defaults, and JSON persistence.
+- `config.rs` → owns AppData path resolution (`%LOCALAPPDATA%\Droidy` on Windows, `~/Library/Application Support/Droidy` on macOS), runtime Apple Silicon / x64 host architecture detection (`is_host_arm64`, `host_abi`, `host_sdk_arch`, `emulator_arch_valid`), `AppSettings` defaults, and JSON persistence.
 - `preflight.rs` → inspects host hardware, BIOS virtualization, WHPX/AEHD status, and SDK completeness; implements UAC-elevated AEHD install and WHPX enablement.
 - `sdk_provisioner.rs` → parses Google SDK XML catalogs, downloads/verifies/extracts SDK components and `scrcpy-server-v3.1`, and emits `provisioning-progress` events.
 - `avd_manager.rs` → creates/updates `Droidy_API{30|33}.ini` and `config.ini`, and wipes `snapshots/default_boot`.
-- `emulator_runner.rs` → builds QEMU CLI flags, spawns the emulator, captures rolling stdout/stderr (last 80 lines), assigns a Windows Job Object, shuts down cleanly via `adb emu kill` (8s timeout before hard kill), and collects process CPU/RAM stats.
+- `emulator_runner.rs` → builds QEMU CLI flags (`-gpu swiftshader_indirect` for macOS headless integrated mode, `-gpu host` otherwise), spawns the emulator (Windows Job Object on Windows; dedicated process group on Unix/macOS), captures rolling stdout/stderr (last 80 lines), shuts down cleanly via `adb emu kill` (8s timeout before force kill / Unix process-group SIGKILL), and collects process CPU/RAM stats.
 - `adb.rs` → wraps `adb.exe` (`CREATE_NO_WINDOW`) for key events, orientation lock, APK install, file push, screenshot capture, non-root debloating, and `emu kill`.
 - `scrcpy_bridge.rs` → pushes `scrcpy-server-v3.1`, configures `adb forward tcp:27183 localabstract:scrcpy`, launches `app_process`, reads device/codec headers, and runs three Tokio tasks (video socket reader → broadcast channel, control channel → control socket writer, local WebSocket server).
 
@@ -79,7 +79,7 @@ sequenceDiagram
 2. **Automatic app-driven rotation**: When a running Android app changes orientation, `scrcpy-server` emits a new SPS/PPS and frames with swapped `displayWidth` / `displayHeight` → `useScrcpyStream` updates `videoWidth`/`videoHeight` → `App.tsx` detects the aspect flip and resizes the Tauri window automatically.
 
 ### 3. Graceful Shutdown & Orphan Prevention
-- Clicking Power or closing the window triggers `scrcpy.stop()` followed by `stop_emulator()`, which runs `adb -s emulator-5554 emu kill` and waits up to 8 seconds so QEMU can flush the Quick Boot snapshot before falling back to `child.kill()`.
+- Clicking Power or closing the window triggers `scrcpy.stop()` followed by `stop_emulator()`, which runs `adb -s emulator-5554 emu kill` and waits up to 8 seconds so QEMU can flush the Quick Boot snapshot before falling back to `child.kill()` (plus Unix process-group `SIGKILL` on macOS/Linux so child `qemu-system-*` processes are not orphaned).
 - On Windows, `WindowsJobGuard` sets `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, guaranteeing child `qemu-system-x86_64` processes terminate even if Droidy crashes or exits abruptly.
 
 ## Configuration & Deployment Topology

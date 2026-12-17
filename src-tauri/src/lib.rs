@@ -258,11 +258,16 @@ async fn toggle_orientation(
     state: State<'_, Arc<AppState>>,
     landscape: Option<bool>,
 ) -> Result<bool, String> {
-    let (sdk_root, next_landscape) = {
+    let (sdk_root, next_landscape, base_w, base_h) = {
         let s = state.settings.lock().await;
-        (PathBuf::from(&s.sdk_root), landscape.unwrap_or(!s.landscape))
+        (
+            PathBuf::from(&s.sdk_root),
+            landscape.unwrap_or(!s.landscape),
+            s.resolution.width,
+            s.resolution.height,
+        )
     };
-    adb::set_orientation(&sdk_root, EMULATOR_SERIAL, next_landscape).await?;
+    adb::set_orientation(&sdk_root, EMULATOR_SERIAL, next_landscape, base_w, base_h).await?;
     {
         let mut s = state.settings.lock().await;
         s.landscape = next_landscape;

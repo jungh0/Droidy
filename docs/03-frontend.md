@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | `App` | `src/App.tsx` | Root state (`settings`, `preflight`, `lifecycle`, `streamInfo`, `stats`, `toast`), automatic boot on startup when all requirements are met, Tauri event listeners (`provisioning-progress`, `emulator-boot-status`), native drag-and-drop handler, 2s stats polling, dynamic display sizing (`set_display_size`), and adaptive shell layout |
 | `StatusBar` | `src/components/StatusBar.tsx` | `36px` custom frameless titlebar (`data-tauri-drag-region`), brand/status indicator, Android version pill, live CPU/RAM/FPS/uptime telemetry, and Windows minimize/maximize/close buttons |
-| `EmulatorCanvas` | `src/components/EmulatorCanvas.tsx` | Switches main viewport between `<canvas>` (integrated WebCodecs stream with pointer/wheel/keyboard input mapping), native-mode notice, `LaunchDashboard` (`idle`/`error`), booting/stopping spinner, and drag-and-drop overlay |
+| `EmulatorCanvas` | `src/components/EmulatorCanvas.tsx` | Switches main viewport between `<canvas>` (integrated WebCodecs stream sized via `ResizeObserver` for exact aspect fit & touch mapping across WebView2/WKWebView, plus in-viewport error overlay), native-mode notice, `LaunchDashboard` (`idle`/`error`), booting/stopping spinner, and drag-and-drop overlay |
 | `LaunchDashboard` | `src/components/LaunchDashboard.tsx` | Guided 4-step vertical roadmap (`Android Version` → `Virtualization` → `Runtime Files` → `Device Specs`), dynamic RAM (`2–12GB`) and CPU core (`2–12C`) option builders based on host PC specs, one-click AEHD/WHPX actions, download progress bar, and bottom Launch bar |
 | `Sidebar` | `src/components/Sidebar.tsx` | `42px` docked right toolbar rail with Power, Portrait/Landscape Rotate, Volume Up/Down, Screenshot, Install APK, Shared Folder, Debloat, Android Nav (Back/Home/Recents), and Settings buttons |
 | `SettingsModal` | `src/components/SettingsModal.tsx` | Two-tab modal: **General** (`language`, `renderMode`, `useQuickBoot`, `autoDebloat`, `enableAudio`, snapshot reset) and **Storage** (lists installed `%LOCALAPPDATA%\Droidy` items with sizes and power-off-guarded 2-click deletion) |
@@ -27,8 +27,8 @@
 - **`useScrcpyStream` (`src/hooks/useScrcpyStream.ts`)**:
   - Connects to `streamInfo.wsUrl` with `binaryType = "arraybuffer"`.
   - Reads initial JSON `meta` message (`width`, `height`), then parses binary frame packets (`[1B flags][8B BE ptsUs][payload]`).
-  - On `isConfig` (`flags & 1`), extracts Annex-B SPS NAL (type 7) to construct `avc1.<profile><compat><level>` and configures `VideoDecoder` with `hardwareAcceleration: "prefer-hardware"` and `optimizeForLatency: true`.
-  - Prepends cached SPS/PPS to keyframes (`flags & 2`), draws decoded `VideoFrame` onto `<canvas>`, immediately closes each frame, and counts FPS on a 1s interval.
+  - On `isConfig` (`flags & 1`), parses Annex-B SPS (type 7) and PPS (type 8) NAL units into an ISO/IEC 14496-15 `avcC` `description` buffer + `avc1.<profile><compat><level>` codec string and configures `VideoDecoder` with `hardwareAcceleration: "no-preference"` and `optimizeForLatency: true` for cross-engine compatibility across Chromium WebView2 and macOS WKWebView/VideoToolbox (falling back to Annex-B if `avcC` fails).
+  - Converts incoming Annex-B H.264 frames to 4-byte length-prefixed AVCC chunks when `avcC` mode is active, draws decoded `VideoFrame` onto `<canvas>`, immediately closes each frame, and counts FPS on a 1s interval. Surface errors are displayed over the integrated viewport in `EmulatorCanvas.tsx`.
 - **Input mapping (`EmulatorCanvas.tsx` + `src/lib/scrcpyControl.ts`)**:
   - Pointer down/move/up/cancel maps normalized canvas coordinates to `videoWidth × videoHeight` and sends 32-byte `INJECT_TOUCH_EVENT` packets with `setPointerCapture`.
   - Mouse wheel sends 21-byte `INJECT_SCROLL_EVENT` packets (`±0.25` normalized delta).

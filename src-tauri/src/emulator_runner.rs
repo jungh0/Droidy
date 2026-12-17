@@ -1,6 +1,6 @@
 use crate::adb;
 use crate::avd_manager;
-use crate::config::{avd_home_dir, emulator_binary, AppSettings};
+use crate::config::{avd_home_dir, emulator_arch_valid, emulator_binary, AppSettings};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Stdio;
@@ -127,7 +127,11 @@ impl RunningEmulator {
                     "에뮬레이터가 즉시 종료되었습니다 (exit: {}).\n{}",
                     status,
                     if detail.is_empty() {
-                        "하드웨어 가상화 가속(WHPX 또는 AEHD)이 활성화되어 있는지 확인해 주세요.".to_string()
+                        if cfg!(target_os = "macos") {
+                            "macOS Hypervisor.framework(HVF) 및 아키텍처(Apple Silicon arm64 / Intel x64) 설정을 확인해 주세요.".to_string()
+                        } else {
+                            "하드웨어 가상화 가속(WHPX 또는 AEHD)이 활성화되어 있는지 확인해 주세요.".to_string()
+                        }
                     } else {
                         detail
                     }
@@ -193,6 +197,12 @@ pub fn spawn_emulator(
             emu_bin.display()
         ));
     }
+    if !emulator_arch_valid(sdk_root) {
+        return Err(
+            "설치된 Emulator 엔진의 아키텍처가 현재 Mac과 일치하지 않습니다. 필수 파일에서 누락 파일을 다시 다운로드해 주세요."
+                .to_string(),
+        );
+    }
 
     let avd_name = avd_manager::ensure_avd(settings)?;
     if cold_boot {
@@ -212,6 +222,9 @@ pub fn spawn_emulator(
     if settings.render_mode == "integrated" {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     let mut child = cmd
         .spawn()
@@ -261,6 +274,9 @@ pub fn spawn_emulator(
 }
 
 pub async fn stop_emulator(mut running: RunningEmulator) {
+    #[cfg(unix)]
+    let pgid = running.child.id();
+
     let sdk_root = Path::new(&running.sdk_root);
     // Reset any dynamic wm size override before saving Quick Boot snapshot
     adb::reset_display_size(sdk_root, EMULATOR_SERIAL).await;
@@ -275,6 +291,15 @@ pub async fn stop_emulator(mut running: RunningEmulator) {
 
     if wait_res.is_err() {
         let _ = running.child.kill().await;
+        #[cfg(unix)]
+        if let Some(pid) = pgid {
+            let _ = Command::new("/bin/kill")
+                .args(["-9", &format!("-{}", pid)])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
     }
     // Dropping `_job` ensures all child qemu-system-x86_64 processes are terminated on Windows
 }

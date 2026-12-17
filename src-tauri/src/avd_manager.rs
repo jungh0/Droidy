@@ -123,7 +123,33 @@ pub fn ensure_avd(settings: &AppSettings) -> Result<String, String> {
 
     let config_ini_path = avd_dir.join("config.ini");
     let config_ini = build_avd_config_ini(settings);
-    if fs::read_to_string(&config_ini_path).ok().as_deref() != Some(config_ini.as_str()) {
+    let existing_config = fs::read_to_string(&config_ini_path).ok();
+    // If an existing AVD was created for a different ABI (e.g., x86_64 under Rosetta on Apple Silicon),
+    // wipe architecture-specific runtime images/snapshots so QEMU starts cleanly on the native ABI.
+    if let Some(ref prev) = existing_config {
+        let prev_abi = prev
+            .lines()
+            .find_map(|l| l.strip_prefix("abi.type="))
+            .map(str::trim);
+        if let Some(abi) = prev_abi {
+            if abi != host_abi() {
+                for stale in [
+                    "hardware-qemu.ini",
+                    "userdata-qemu.img",
+                    "userdata-qemu.img.qcow2",
+                    "cache.img",
+                    "cache.img.qcow2",
+                    "encryptionkey.img",
+                    "encryptionkey.img.qcow2",
+                    "initrd",
+                ] {
+                    let _ = fs::remove_file(avd_dir.join(stale));
+                }
+                let _ = fs::remove_dir_all(avd_dir.join("snapshots"));
+            }
+        }
+    }
+    if existing_config.as_deref() != Some(config_ini.as_str()) {
         fs::write(&config_ini_path, config_ini)
             .map_err(|e| format!("AVD config.ini 저장 실패: {}", e))?;
     }

@@ -50,10 +50,10 @@ Authoritative Rust definition: `src-tauri/src/config.rs` (`AppSettings` & `Resol
 
 ## Generated AVD Configuration (`avd_manager.rs`)
 
-Before every launch, `ensure_avd()` rewrites `Droidy_API{api}.ini` and `Droidy_API{api}.avd/config.ini` with:
-- `PlayStore.enabled=true`, `tag.id=google_apis_playstore`, `abi.type=x86_64`, `hw.device.name=pixel_6`
+Before every launch, `ensure_avd()` rewrites `Droidy_API{api}.ini` and `Droidy_API{api}.avd/config.ini` (and wipes stale runtime images/snapshots if `abi.type` changes across architectures, e.g., Rosetta `x86_64` → native Apple Silicon `arm64-v8a`) with:
+- `PlayStore.enabled=true`, `tag.id=google_apis_playstore`, `abi.type={arm64-v8a|x86_64}`, `hw.cpu.arch={arm64|x86_64}`, `hw.device.name=pixel_6`
 - `disk.dataPartition.size=8192M`, `vm.heapSize=512`
-- `hw.gpu.enabled=yes`, `hw.gpu.mode=host`, `showDeviceFrame=no`, `skin.path=_no_skin`
+- `hw.gpu.enabled=yes`, `hw.gpu.mode={swiftshader_indirect on macOS integrated | host otherwise}`, `showDeviceFrame=no`, `skin.path=_no_skin`
 - `hw.audioInput=no`, `hw.camera.back=none`, `hw.camera.front=none`, `hw.sdCard=no`
 - `hw.ramSize`, `hw.cpu.ncore`, `hw.lcd.width/height/density`, `hw.initialOrientation`, `hw.audioOutput`, and `fastboot.*` synced from `AppSettings`.
 

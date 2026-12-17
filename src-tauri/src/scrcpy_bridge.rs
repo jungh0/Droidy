@@ -98,7 +98,8 @@ fn validate_ws_handshake(uri: &str, origin: Option<&str>, expected_token: &str) 
             || lower == "http://tauri.localhost"
             || lower == "https://tauri.localhost"
             || lower == "http://localhost:1420"
-            || lower == "http://127.0.0.1:1420";
+            || lower == "http://127.0.0.1:1420"
+            || lower == "null";
         if !allowed {
             return false;
         }
@@ -424,6 +425,7 @@ mod tests {
         assert!(validate_ws_handshake(&valid_uri, Some("http://tauri.localhost"), &tok));
         assert!(validate_ws_handshake(&valid_uri, Some("tauri://localhost"), &tok));
         assert!(validate_ws_handshake(&valid_uri, Some("http://localhost:1420"), &tok));
+        assert!(validate_ws_handshake(&valid_uri, Some("null"), &tok));
         assert!(validate_ws_handshake(&valid_uri, None, &tok));
         assert!(!validate_ws_handshake(&valid_uri, Some("https://evil.example"), &tok));
         assert!(!validate_ws_handshake("/?token=wrong", Some("http://tauri.localhost"), &tok));

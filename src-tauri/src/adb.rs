@@ -93,7 +93,10 @@ pub async fn reset_display_size(sdk_root: &Path, serial: &str) {
     let _ = run_adb(
         sdk_root,
         Some(serial),
-        &["shell", "wm size reset; wm density reset; wm user-rotation free"],
+        &[
+            "shell",
+            "wm set-ignore-orientation-request false; wm fixed-to-user-rotation disabled; wm user-rotation free; settings put system user_rotation 0; wm size reset; wm density reset",
+        ],
     )
     .await;
 }
@@ -102,12 +105,20 @@ pub async fn set_orientation(
     sdk_root: &Path,
     serial: &str,
     landscape: bool,
+    base_width: u32,
+    base_height: u32,
 ) -> Result<(), String> {
-    let rot = if landscape { "1" } else { "0" };
-    let script = format!(
-        "wm size reset; wm density reset; settings put system accelerometer_rotation 0; wm fixed-to-user-rotation enabled; wm set-ignore-orientation-request true; wm user-rotation lock {0}; settings put system user_rotation {0}",
-        rot
-    );
+    let script = if landscape {
+        let short_side = base_width.min(base_height);
+        let long_side = base_width.max(base_height);
+        format!(
+            "wm set-ignore-orientation-request false; wm fixed-to-user-rotation disabled; wm user-rotation lock 0; settings put system accelerometer_rotation 0; settings put system user_rotation 0; wm size {}x{}",
+            long_side, short_side
+        )
+    } else {
+        "wm set-ignore-orientation-request false; wm fixed-to-user-rotation disabled; wm user-rotation free; settings put system accelerometer_rotation 0; settings put system user_rotation 0; wm size reset; wm density reset"
+            .to_string()
+    };
     run_adb(sdk_root, Some(serial), &["shell", &script]).await?;
     Ok(())
 }
