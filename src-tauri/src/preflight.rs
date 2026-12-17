@@ -104,13 +104,15 @@ fn run_powershell_snippet(script: &str) -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn check_windows_virtualization() -> (bool, bool, bool, bool, String) {
-    // Check CPU name, virtualization firmware enabled, active Hypervisor (WHPX), and AEHD service
+    // Check CPU name, virtualization firmware enabled, active WHPX (Hypervisor + WinHvPlatform.dll), and AEHD service
     let script = r#"
 $cpu = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
 $cpuName = if ($cpu.Name) { ($cpu.Name -replace '\|', ' ').Trim() } else { 'Unknown CPU' }
 $vtx = ($cpu.VirtualizationFirmwareEnabled -eq $true)
 $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
-$whpx = ($cs.HypervisorPresent -eq $true)
+$hypervisor = ($cs.HypervisorPresent -eq $true)
+$whpxDll = Test-Path (Join-Path $env:SystemRoot 'System32\WinHvPlatform.dll')
+$whpx = $hypervisor -and $whpxDll
 $aehdSvc = Get-Service -Name 'aehd' -ErrorAction SilentlyContinue
 $aehdPresent = ($null -ne $aehdSvc)
 $aehdRunning = $aehdPresent -and ($aehdSvc.Status -eq 'Running')
@@ -153,12 +155,22 @@ pub fn run_preflight(current_sdk_root: &Path) -> PreflightReport {
     let total_ram_gb = (sys.total_memory() as f64) / (1024.0 * 1024.0 * 1024.0);
 
     let disks = sysinfo::Disks::new_with_refreshed_list();
-    let free_disk_gb = disks
+    let target_norm = current_sdk_root.to_string_lossy().to_ascii_lowercase();
+    let free_disk_bytes = disks
         .iter()
-        .map(|d| d.available_space())
-        .max()
-        .unwrap_or(0) as f64
-        / (1024.0 * 1024.0 * 1024.0);
+        .filter_map(|d| {
+            let mp = d.mount_point().to_string_lossy().to_ascii_lowercase();
+            if !mp.is_empty() && target_norm.starts_with(&mp) {
+                Some((mp.len(), d.available_space()))
+            } else {
+                None
+            }
+        })
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, avail)| avail)
+        .or_else(|| disks.iter().map(|d| d.available_space()).max())
+        .unwrap_or(0);
+    let free_disk_gb = (free_disk_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
 
     let (cpu_vtx, whpx, aehd, aehd_present, cpu_name) = check_windows_virtualization();
     let cpu_vendor = detect_cpu_vendor(&cpu_name);
@@ -266,8 +278,12 @@ fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
 #[cfg(target_os = "windows")]
 pub async fn install_aehd_driver() -> Result<String, String> {
     use crate::config::app_data_dir;
+    use sha2::{Digest, Sha256};
     use std::fs::{self, File};
     use std::io;
+
+    const AEHD_URL: &str = "https://github.com/google/android-emulator-hypervisor-driver/releases/download/v2.2/aehd-windows_v2_2_0.zip";
+    const AEHD_SHA256: &str = "d3468debb88c706c5f45d2909d19a8db775ce9b31d9458579c705bdfc29d8a19";
 
     let aehd_dir = app_data_dir().join("aehd");
     let _ = fs::remove_dir_all(&aehd_dir);
@@ -278,47 +294,26 @@ pub async fn install_aehd_driver() -> Result<String, String> {
         .build()
         .map_err(|e| format!("HTTP 클라이언트 오류: {}", e))?;
 
-    // Resolve latest AEHD release zip from GitHub (fallback to v2.2)
-    let fallback_url = "https://github.com/google/android-emulator-hypervisor-driver/releases/download/v2.2/aehd-windows_v2_2_0.zip".to_string();
-    let download_url = match client
-        .get("https://api.github.com/repos/google/android-emulator-hypervisor-driver/releases/latest")
+    let resp = client
+        .get(AEHD_URL)
         .send()
         .await
-    {
-        Ok(resp) if resp.status().is_success() => {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                json.get("assets")
-                    .and_then(|a| a.as_array())
-                    .and_then(|arr| {
-                        arr.iter().find_map(|item| {
-                            let name = item.get("name")?.as_str()?;
-                            if name.to_lowercase().contains("aehd-windows")
-                                && name.to_lowercase().ends_with(".zip")
-                            {
-                                item.get("browser_download_url")?
-                                    .as_str()
-                                    .map(|s| s.to_string())
-                            } else {
-                                None
-                            }
-                        })
-                    })
-                    .unwrap_or(fallback_url)
-            } else {
-                fallback_url
-            }
-        }
-        _ => fallback_url,
-    };
-
-    let bytes = client
-        .get(&download_url)
-        .send()
-        .await
-        .map_err(|e| format!("AEHD 다운로드 실패: {}", e))?
+        .map_err(|e| format!("AEHD 다운로드 실패: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("AEHD 다운로드 HTTP 오류: {}", resp.status()));
+    }
+    let bytes = resp
         .bytes()
         .await
         .map_err(|e| format!("AEHD 데이터 수신 실패: {}", e))?;
+
+    let actual_sha256 = hex::encode(Sha256::digest(&bytes));
+    if !actual_sha256.eq_ignore_ascii_case(AEHD_SHA256) {
+        return Err(format!(
+            "AEHD 패키지 무결성 검증(SHA-256) 실패: expected {}, got {}",
+            AEHD_SHA256, actual_sha256
+        ));
+    }
 
     let zip_path = aehd_dir.join("aehd.zip");
     fs::write(&zip_path, &bytes).map_err(|e| format!("AEHD 저장 실패: {}", e))?;
@@ -349,11 +344,16 @@ pub async fn install_aehd_driver() -> Result<String, String> {
 
     let bat = find_file_recursive(&extract_dir, "silent_install.bat")
         .ok_or_else(|| "AEHD 패키지에서 silent_install.bat을 찾을 수 없습니다.".to_string())?;
+    let bat_canon = fs::canonicalize(&bat).map_err(|e| format!("AEHD 스크립트 경로 확인 실패: {}", e))?;
+    let extract_canon = fs::canonicalize(&extract_dir).map_err(|e| format!("AEHD 폴더 경로 확인 실패: {}", e))?;
+    if !bat_canon.starts_with(&extract_canon) {
+        return Err("AEHD 설치 스크립트 경로가 안전하지 않습니다.".to_string());
+    }
     let work_dir = bat.parent().unwrap_or(&extract_dir).to_path_buf();
 
-    // Run silent_install.bat elevated via UAC and wait for completion
+    // Run silent_install.bat directly with UAC elevation (no cmd.exe /c string interpolation)
     let ps_cmd = format!(
-        "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','\"{}\"' -WorkingDirectory '{}' -Verb RunAs -PassThru -Wait; exit $p.ExitCode",
+        "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath '{}' -WorkingDirectory '{}' -Verb RunAs -PassThru -Wait; if ($null -eq $p) {{ exit 1 }} else {{ exit $p.ExitCode }}",
         bat.to_string_lossy().replace('\'', "''"),
         work_dir.to_string_lossy().replace('\'', "''")
     );
@@ -376,7 +376,9 @@ pub async fn install_aehd_driver() -> Result<String, String> {
     }
 
     // Verify AEHD driver actually started (silent_install.bat exits 0 even if sc start fails)
-    let (vtx, whpx, aehd_running, _, _) = check_windows_virtualization();
+    let (vtx, whpx, aehd_running, _, _) = tokio::task::spawn_blocking(check_windows_virtualization)
+        .await
+        .map_err(|e| format!("가상화 상태 확인 실패: {}", e))?;
     if !aehd_running {
         if !vtx && !whpx {
             return Err(
@@ -400,7 +402,7 @@ pub async fn install_aehd_driver() -> Result<String, String> {
 
 #[cfg(target_os = "windows")]
 pub async fn enable_whpx_feature() -> Result<String, String> {
-    let ps_cmd = "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-Command','Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart' -Verb RunAs -PassThru -Wait; exit $p.ExitCode";
+    let ps_cmd = "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-Command','Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart' -Verb RunAs -PassThru -Wait; if ($null -eq $p) { exit 1 } else { exit $p.ExitCode }";
     let status = tokio::task::spawn_blocking(move || {
         Command::new("powershell")
             .args(["-NoProfile", "-Command", ps_cmd])

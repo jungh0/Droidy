@@ -34,6 +34,7 @@ const DEFAULT_STATS: EmulatorStats = {
 export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [preflight, setPreflight] = useState<PreflightReport | null>(null);
+  const [initError, setInitError] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
 
   const [provisioning, setProvisioning] = useState(false);
@@ -106,14 +107,21 @@ export const App: React.FC = () => {
     return report;
   }, []);
 
-  // Initial load — always land on the unified LaunchDashboard inside the main shell
-  useEffect(() => {
-    (async () => {
+  const loadInitialState = useCallback(async () => {
+    setInitError(null);
+    try {
       const s = await invoke<AppSettings>("get_settings");
       setSettings(s);
       await refreshPreflight();
-    })();
+    } catch (err) {
+      setInitError(String(err));
+    }
   }, [refreshPreflight]);
+
+  // Initial load — always land on the unified LaunchDashboard inside the main shell
+  useEffect(() => {
+    void loadInitialState();
+  }, [loadInitialState]);
 
   // Listen to backend progress & boot events
   useEffect(() => {
@@ -133,6 +141,7 @@ export const App: React.FC = () => {
 
   // Tauri native drag-and-drop for APK installation & file push
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     getCurrentWebview()
       .onDragDropEvent(async (event) => {
@@ -165,12 +174,17 @@ export const App: React.FC = () => {
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       });
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
-  }, [lifecycle, showToast]);
+  }, [lifecycle, showToast, t]);
 
   // Poll CPU/RAM stats while running
   useEffect(() => {
@@ -338,10 +352,16 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSaveSettings = async (next: AppSettings) => {
-    const saved = await invoke<AppSettings>("update_settings", { settings: next });
-    setSettings(saved);
-    showToast(getTranslations(saved.language).toastSettingsSaved);
+  const handleSaveSettings = async (next: AppSettings): Promise<boolean> => {
+    try {
+      const saved = await invoke<AppSettings>("update_settings", { settings: next });
+      setSettings(saved);
+      showToast(getTranslations(saved.language).toastSettingsSaved);
+      return true;
+    } catch (err) {
+      showToast(String(err), "error");
+      return false;
+    }
   };
 
   const handleWipeSnapshot = async () => {
@@ -355,11 +375,36 @@ export const App: React.FC = () => {
 
   if (!settings || !preflight) {
     return (
-      <div className="h-full w-full bg-[#fafafa] flex items-center justify-center text-xs font-mono text-neutral-500">
-        {t.initializing}
+      <div className="h-full w-full bg-[#fafafa] flex flex-col items-center justify-center gap-3 p-6 text-center text-xs font-mono text-neutral-500">
+        {initError ? (
+          <>
+            <p className="text-rose-600 max-w-xs break-words">{initError}</p>
+            <button
+              type="button"
+              onClick={() => void loadInitialState()}
+              className="px-3.5 py-1.5 rounded-full bg-neutral-900 text-white font-sans font-medium text-xs hover:bg-neutral-800 transition-colors"
+            >
+              {t.recheck}
+            </button>
+          </>
+        ) : (
+          t.initializing
+        )}
       </div>
     );
   }
+
+  const sdkStatus = preflight.currentSdkStatus;
+  const hasSelectedSysImg =
+    settings.apiLevel === 30 ? sdkStatus.hasAndroid30 : sdkStatus.hasAndroid33;
+  const canStart =
+    preflight.acceleratorReady &&
+    sdkStatus.hasEmulator &&
+    sdkStatus.hasPlatformTools &&
+    sdkStatus.hasScrcpyServer &&
+    hasSelectedSysImg &&
+    !provisioning &&
+    !installingAccel;
 
   const isDarkShell =
     lifecycle === "running" && settings.renderMode === "integrated";
@@ -411,6 +456,7 @@ export const App: React.FC = () => {
 
           <Sidebar
             lifecycle={lifecycle}
+            canStart={canStart}
             landscape={settings.landscape}
             darkMode={isDarkShell}
             t={t}

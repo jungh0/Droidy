@@ -8,7 +8,7 @@ import { getTranslations, LocaleCode, normalizeLocale, SUPPORTED_LOCALES } from 
 interface SettingsModalProps {
   settings: AppSettings;
   onClose: () => void;
-  onSave: (next: AppSettings) => void;
+  onSave: (next: AppSettings) => Promise<boolean> | boolean | void;
   onWipeSnapshot: () => void;
 }
 
@@ -176,9 +176,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             material="tinted"
             pull={false}
             className="bg-emerald-500 text-white"
-            onClick={() => {
-              onSave(draft);
-              onClose();
+            onClick={async () => {
+              const ok = await onSave(draft);
+              if (ok !== false) onClose();
             }}
           >
             {t.save}

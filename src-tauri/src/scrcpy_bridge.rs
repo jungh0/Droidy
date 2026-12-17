@@ -8,6 +8,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 
 #[cfg(target_os = "windows")]
@@ -64,6 +66,44 @@ pub fn encode_touch_packet(
     buf.extend_from_slice(&action_btn.to_be_bytes());
     buf.extend_from_slice(&buttons.to_be_bytes());
     buf
+}
+
+fn generate_session_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("토큰 생성 실패: {}", e))?;
+    Ok(hex::encode(bytes))
+}
+
+fn validate_ws_handshake(uri: &str, origin: Option<&str>, expected_token: &str) -> bool {
+    let query = uri.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let provided = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("token="));
+    let token_ok = match provided {
+        Some(tok) if tok.len() == expected_token.len() => tok
+            .as_bytes()
+            .iter()
+            .zip(expected_token.as_bytes().iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0,
+        _ => false,
+    };
+    if !token_ok {
+        return false;
+    }
+
+    if let Some(orig) = origin {
+        let lower = orig.trim().to_ascii_lowercase();
+        let allowed = lower == "tauri://localhost"
+            || lower == "http://tauri.localhost"
+            || lower == "https://tauri.localhost"
+            || lower == "http://localhost:1420"
+            || lower == "http://127.0.0.1:1420";
+        if !allowed {
+            return false;
+        }
+    }
+    true
 }
 
 async fn connect_scrcpy_sockets(port: u16) -> Result<(TcpStream, TcpStream), String> {
@@ -149,7 +189,8 @@ pub async fn start_scrcpy_bridge(
     let mut cmd = Command::new(adb_binary(sdk_root));
     cmd.args(["-s", serial, "shell", &server_cmd])
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -186,7 +227,8 @@ pub async fn start_scrcpy_bridge(
         .local_addr()
         .map_err(|e| format!("로컬 주소 확인 실패: {}", e))?
         .port();
-    let ws_url = format!("ws://127.0.0.1:{}", ws_port);
+    let session_token = generate_session_token()?;
+    let ws_url = format!("ws://127.0.0.1:{}/?token={}", ws_port, session_token);
 
     let (shutdown_tx, _) = broadcast::channel::<()>(4);
     let (frame_tx, _) = broadcast::channel::<Vec<u8>>(64);
@@ -273,6 +315,7 @@ pub async fn start_scrcpy_bridge(
     .to_string();
 
     let mut shutdown_rx_ws = shutdown_tx.subscribe();
+    let expected_token = std::sync::Arc::new(session_token);
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -282,9 +325,25 @@ pub async fn start_scrcpy_bridge(
                     let mut frame_rx = frame_tx.subscribe();
                     let ctrl_sender = ctrl_tx.clone();
                     let cfg_cache = latest_config.clone();
+                    let auth_token = expected_token.clone();
 
                     tokio::spawn(async move {
-                        let Ok(ws) = tokio_tungstenite::accept_async(tcp).await else {
+                        let callback = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
+                            let uri = req.uri().to_string();
+                            let origin = req
+                                .headers()
+                                .get("origin")
+                                .and_then(|v| v.to_str().ok());
+                            if validate_ws_handshake(&uri, origin, &auth_token) {
+                                Ok(resp)
+                            } else {
+                                let mut err = ErrorResponse::new(Some("Forbidden".to_string()));
+                                *err.status_mut() = StatusCode::FORBIDDEN;
+                                Err(err)
+                            }
+                        };
+
+                        let Ok(ws) = tokio_tungstenite::accept_hdr_async(tcp, callback).await else {
                             return;
                         };
                         let (mut ws_write, mut ws_read) = ws.split();
@@ -296,10 +355,25 @@ pub async fn start_scrcpy_bridge(
                             let _ = ws_write.send(Message::Binary(cfg.into())).await;
                         }
 
+                        let cfg_cache_writer = cfg_cache.clone();
                         let write_task = tokio::spawn(async move {
-                            while let Ok(pkt) = frame_rx.recv().await {
-                                if ws_write.send(Message::Binary(pkt.into())).await.is_err() {
-                                    break;
+                            loop {
+                                match frame_rx.recv().await {
+                                    Ok(pkt) => {
+                                        if ws_write.send(Message::Binary(pkt.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                                        // Re-send SPS/PPS config so decoder can resync on next keyframe
+                                        if let Some(cfg) = cfg_cache_writer.read().await.clone() {
+                                            if ws_write.send(Message::Binary(cfg.into())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    Err(broadcast::error::RecvError::Closed) => break,
                                 }
                             }
                         });
@@ -338,5 +412,18 @@ mod tests {
         assert_eq!(u16::from_be_bytes([pkt[18], pkt[19]]), 720);
         assert_eq!(u16::from_be_bytes([pkt[20], pkt[21]]), 1280);
         assert_eq!(u16::from_be_bytes([pkt[22], pkt[23]]), 0xFFFF);
+    }
+
+    #[test]
+    fn validates_ws_handshake_token_and_origin() {
+        let tok = "a".repeat(64);
+        let valid_uri = format!("/?token={}", tok);
+        assert!(validate_ws_handshake(&valid_uri, Some("http://tauri.localhost"), &tok));
+        assert!(validate_ws_handshake(&valid_uri, Some("tauri://localhost"), &tok));
+        assert!(validate_ws_handshake(&valid_uri, Some("http://localhost:1420"), &tok));
+        assert!(validate_ws_handshake(&valid_uri, None, &tok));
+        assert!(!validate_ws_handshake(&valid_uri, Some("https://evil.example"), &tok));
+        assert!(!validate_ws_handshake("/?token=wrong", Some("http://tauri.localhost"), &tok));
+        assert!(!validate_ws_handshake("/", Some("http://tauri.localhost"), &tok));
     }
 }

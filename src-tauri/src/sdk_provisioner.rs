@@ -4,7 +4,8 @@ use futures_util::StreamExt;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
+use sha1::{Digest as Sha1Digest, Sha1};
+use sha2::{Digest as Sha2Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ const PLAYSTORE_BASE_URL: &str =
     "https://dl.google.com/android/repository/sys-img/google_apis_playstore/";
 const PLAYSTORE_XML_URL: &str =
     "https://dl.google.com/android/repository/sys-img/google_apis_playstore/sys-img2-3.xml";
+const SCRCPY_SERVER_SHA256: &str =
+    "958f0944a62f23b1f33a16e9eb14844c1a04b882ca175a738c16d23cb22b86c0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,7 +52,9 @@ pub fn parse_repo_package(
 
     let mut buf = Vec::new();
     let mut in_target_package = false;
+    let mut pkg_is_stable = true;
     let mut in_archive = false;
+    let mut in_complete = false;
     let mut current_tag = String::new();
 
     let mut archive_host_os: Option<String> = None;
@@ -58,6 +63,7 @@ pub fn parse_repo_package(
     let mut archive_sha1: Option<String> = None;
 
     let mut matched: Option<ResolvedPackage> = None;
+    let mut matched_is_stable = false;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -73,14 +79,39 @@ pub fn parse_repo_package(
                         }
                     }
                     in_target_package = pkg_path == target_path;
+                    pkg_is_stable = true;
+                } else if in_target_package && local_name == "channelRef" {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == b"ref" {
+                            let ch = String::from_utf8_lossy(&attr.value);
+                            pkg_is_stable = ch == "channel-0";
+                        }
+                    }
                 } else if in_target_package && local_name == "archive" {
                     in_archive = true;
+                    in_complete = false;
                     archive_host_os = None;
                     archive_url = None;
                     archive_size = 0;
                     archive_sha1 = None;
+                } else if in_archive && local_name == "complete" {
+                    in_complete = true;
                 } else if in_archive {
                     current_tag = local_name;
+                }
+            }
+            Ok(Event::Empty(ref e)) => {
+                if in_target_package {
+                    let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                    let local_name = name.rsplit(':').next().unwrap_or(&name).to_string();
+                    if local_name == "channelRef" {
+                        for attr in e.attributes().flatten() {
+                            if attr.key.as_ref() == b"ref" {
+                                let ch = String::from_utf8_lossy(&attr.value);
+                                pkg_is_stable = ch == "channel-0";
+                            }
+                        }
+                    }
                 }
             }
             Ok(Event::Text(ref e)) => {
@@ -88,9 +119,9 @@ pub fn parse_repo_package(
                     let text = e.unescape().unwrap_or_default().trim().to_string();
                     match current_tag.as_str() {
                         "host-os" => archive_host_os = Some(text),
-                        "url" => archive_url = Some(text),
-                        "size" => archive_size = text.parse::<u64>().unwrap_or(0),
-                        "checksum" => archive_sha1 = Some(text),
+                        "url" if in_complete => archive_url = Some(text),
+                        "size" if in_complete => archive_size = text.parse::<u64>().unwrap_or(0),
+                        "checksum" if in_complete => archive_sha1 = Some(text),
                         _ => {}
                     }
                 }
@@ -101,14 +132,17 @@ pub fn parse_repo_package(
 
                 if local_name == "remotePackage" {
                     in_target_package = false;
+                } else if local_name == "complete" && in_archive {
+                    in_complete = false;
                 } else if local_name == "archive" && in_archive {
                     in_archive = false;
+                    in_complete = false;
                     let os_matches = match (&archive_host_os, host_os_filter) {
                         (None, _) => true,
                         (Some(found), Some(want)) => found.eq_ignore_ascii_case(want),
                         (Some(_), None) => true,
                     };
-                    if os_matches {
+                    if os_matches && (matched.is_none() || (pkg_is_stable && !matched_is_stable) || pkg_is_stable) {
                         if let Some(rel_or_abs) = archive_url.take() {
                             let full_url = if rel_or_abs.starts_with("http://")
                                 || rel_or_abs.starts_with("https://")
@@ -123,6 +157,7 @@ pub fn parse_repo_package(
                                 size: archive_size,
                                 sha1: archive_sha1.take(),
                             });
+                            matched_is_stable = pkg_is_stable;
                         }
                     }
                 }
@@ -175,6 +210,7 @@ async fn download_file(
     dest: &Path,
     expected_size: u64,
     expected_sha1: Option<&str>,
+    expected_sha256: Option<&str>,
 ) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Create dir failed: {}", e))?;
@@ -190,9 +226,11 @@ async fn download_file(
         return Err(format!("HTTP {} downloading {}", resp.status(), url));
     }
 
+    let part_path = dest.with_extension("part");
     let total = resp.content_length().unwrap_or(expected_size);
-    let mut file = File::create(dest).map_err(|e| format!("Create file failed: {}", e))?;
-    let mut hasher = Sha1::new();
+    let mut file = File::create(&part_path).map_err(|e| format!("Create file failed: {}", e))?;
+    let mut sha1_hasher = Sha1::new();
+    let mut sha256_hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_emit: u64 = 0;
     let mut stream = resp.bytes_stream();
@@ -200,11 +238,24 @@ async fn download_file(
     emit_progress(app, step, label, 0, total, "downloading");
 
     while let Some(chunk_res) = stream.next().await {
-        let chunk = chunk_res.map_err(|e| format!("Stream read error: {}", e))?;
-        file.write_all(&chunk)
-            .map_err(|e| format!("Disk write error: {}", e))?;
+        let chunk = match chunk_res {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = fs::remove_file(&part_path);
+                return Err(format!("Stream read error: {}", e));
+            }
+        };
+        if let Err(e) = file.write_all(&chunk) {
+            drop(file);
+            let _ = fs::remove_file(&part_path);
+            return Err(format!("Disk write error: {}", e));
+        }
         if expected_sha1.is_some() {
-            hasher.update(&chunk);
+            Sha1Digest::update(&mut sha1_hasher, &chunk);
+        }
+        if expected_sha256.is_some() {
+            Sha2Digest::update(&mut sha256_hasher, &chunk);
         }
         downloaded += chunk.len() as u64;
 
@@ -213,17 +264,35 @@ async fn download_file(
             emit_progress(app, step, label, downloaded, total, "downloading");
         }
     }
+    drop(file);
 
     if let Some(want_sha1) = expected_sha1 {
-        let actual = hex::encode(hasher.finalize());
+        let actual = hex::encode(Sha1Digest::finalize(sha1_hasher));
         if !actual.eq_ignore_ascii_case(want_sha1) {
-            let _ = fs::remove_file(dest);
+            let _ = fs::remove_file(&part_path);
             return Err(format!(
                 "SHA-1 mismatch for {}: expected {}, got {}",
                 label, want_sha1, actual
             ));
         }
     }
+
+    if let Some(want_sha256) = expected_sha256 {
+        let actual = hex::encode(Sha2Digest::finalize(sha256_hasher));
+        if !actual.eq_ignore_ascii_case(want_sha256) {
+            let _ = fs::remove_file(&part_path);
+            return Err(format!(
+                "SHA-256 mismatch for {}: expected {}, got {}",
+                label, want_sha256, actual
+            ));
+        }
+    }
+
+    let _ = fs::remove_file(dest);
+    fs::rename(&part_path, dest).map_err(|e| {
+        let _ = fs::remove_file(&part_path);
+        format!("Finalize downloaded file failed: {}", e)
+    })?;
 
     Ok(())
 }
@@ -282,11 +351,15 @@ pub async fn provision_sdk(
     // 1. Fetch main repository XML if emulator or platform-tools missing
     if !status.has_platform_tools || !status.has_emulator {
         emit_progress(&app, "repo", "Google SDK 저장소 목록 확인 중...", 0, 0, "downloading");
-        let repo_xml = client
+        let repo_resp = client
             .get(REPO_XML_URL)
             .send()
             .await
-            .map_err(|e| format!("Failed to fetch Google repo XML: {}", e))?
+            .map_err(|e| format!("Failed to fetch Google repo XML: {}", e))?;
+        if !repo_resp.status().is_success() {
+            return Err(format!("HTTP {} fetching Google repo XML", repo_resp.status()));
+        }
+        let repo_xml = repo_resp
             .text()
             .await
             .map_err(|e| format!("Failed to read repo XML: {}", e))?;
@@ -303,6 +376,7 @@ pub async fn provision_sdk(
                 &zip_path,
                 pkg.size,
                 pkg.sha1.as_deref(),
+                None,
             )
             .await?;
             emit_progress(&app, "platform-tools", "Platform Tools 압축 해제 중...", 1, 1, "extracting");
@@ -327,6 +401,7 @@ pub async fn provision_sdk(
                 &zip_path,
                 pkg.size,
                 pkg.sha1.as_deref(),
+                None,
             )
             .await?;
             emit_progress(&app, "emulator", "Emulator 엔진 압축 해제 중...", 1, 1, "extracting");
@@ -351,11 +426,15 @@ pub async fn provision_sdk(
 
     if !has_target_sysimg {
         emit_progress(&app, "sysimg", "Play Store 시스템 이미지 정보 확인 중...", 0, 0, "downloading");
-        let sysimg_xml = client
+        let sysimg_resp = client
             .get(PLAYSTORE_XML_URL)
             .send()
             .await
-            .map_err(|e| format!("Failed to fetch Play Store sys-img XML: {}", e))?
+            .map_err(|e| format!("Failed to fetch Play Store sys-img XML: {}", e))?;
+        if !sysimg_resp.status().is_success() {
+            return Err(format!("HTTP {} fetching Play Store sys-img XML", sysimg_resp.status()));
+        }
+        let sysimg_xml = sysimg_resp
             .text()
             .await
             .map_err(|e| format!("Failed to read sys-img XML: {}", e))?;
@@ -376,6 +455,7 @@ pub async fn provision_sdk(
             &zip_path,
             pkg.size,
             pkg.sha1.as_deref(),
+            None,
         )
         .await?;
 
@@ -408,6 +488,7 @@ pub async fn provision_sdk(
             &scrcpy_dest,
             90_000,
             None,
+            Some(SCRCPY_SERVER_SHA256),
         )
         .await?;
         emit_progress(&app, "scrcpy", "화면 브리지 준비 완료", 1, 1, "done");
@@ -485,5 +566,50 @@ mod tests {
             "https://dl.google.com/android/repository/sys-img/google_apis_playstore/x86_64-33_r09.zip"
         );
         assert_eq!(pkg.size, 1400000000);
+    }
+
+    #[test]
+    fn ignores_patches_and_prefers_stable_channel() {
+        let sample = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <sdk:sdk-repository xmlns:sdk="http://schemas.android.com/sdk/android/repo/repository2/03">
+          <remotePackage path="emulator">
+            <channelRef ref="channel-0"/>
+            <archives>
+              <archive>
+                <complete>
+                  <size>250000</size>
+                  <checksum>stable-sha</checksum>
+                  <url>emulator-stable.zip</url>
+                </complete>
+                <patches>
+                  <patch>
+                    <size>1000</size>
+                    <checksum>patch-sha</checksum>
+                    <url>emulator-patch.zip</url>
+                  </patch>
+                </patches>
+                <host-os>windows</host-os>
+              </archive>
+            </archives>
+          </remotePackage>
+          <remotePackage path="emulator">
+            <channelRef ref="channel-3"/>
+            <archives>
+              <archive>
+                <complete>
+                  <size>999999</size>
+                  <checksum>canary-sha</checksum>
+                  <url>emulator-canary.zip</url>
+                </complete>
+                <host-os>windows</host-os>
+              </archive>
+            </archives>
+          </remotePackage>
+        </sdk:sdk-repository>"#;
+
+        let pkg = parse_repo_package(sample, "emulator", REPO_BASE_URL, Some("windows")).unwrap();
+        assert_eq!(pkg.url, "https://dl.google.com/android/repository/emulator-stable.zip");
+        assert_eq!(pkg.size, 250000);
+        assert_eq!(pkg.sha1.as_deref(), Some("stable-sha"));
     }
 }

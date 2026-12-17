@@ -103,8 +103,9 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isPointerDownRef.current || !streamConnected) return;
+    const wasDown = isPointerDownRef.current;
     isPointerDownRef.current = false;
+    if (!wasDown || !streamConnected) return;
     const pos = mapPointerCoords(e);
     if (!pos) return;
     sendControl(
@@ -117,6 +118,7 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const x = ((e.clientX - rect.left) / rect.width) * videoWidth;
     const y = ((e.clientY - rect.top) / rect.height) * videoHeight;
     sendControl(

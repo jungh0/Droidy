@@ -19,11 +19,11 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Mutex;
 
-#[derive(Default)]
 struct AppState {
     settings: Mutex<AppSettings>,
     emulator: Mutex<Option<RunningEmulator>>,
     scrcpy: Mutex<Option<ScrcpySession>>,
+    sys_monitor: Arc<std::sync::Mutex<sysinfo::System>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,9 +127,10 @@ async fn start_emulator(
     let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
     let mut booted = false;
     while tokio::time::Instant::now() < deadline {
-        if let Some(emu) = state.emulator.lock().await.as_mut() {
-            if let Some(err_msg) = emu.check_exited_error() {
-                *state.emulator.lock().await = None;
+        {
+            let mut guard = state.emulator.lock().await;
+            if let Some(err_msg) = guard.as_mut().and_then(|emu| emu.check_exited_error()) {
+                *guard = None;
                 return Err(err_msg);
             }
         }
@@ -148,6 +149,9 @@ async fn start_emulator(
         tokio::time::sleep(tokio::time::Duration::from_millis(800)).await;
     }
     if !booted {
+        if let Some(emu) = state.emulator.lock().await.take() {
+            stop_emulator(emu).await;
+        }
         return Err("에뮬레이터 부팅 시간 초과 (sys.boot_completed != 1)".to_string());
     }
 
@@ -163,13 +167,22 @@ async fn start_emulator(
 
     if settings.render_mode == "integrated" {
         emit_boot_status(&app, "connecting", "초저지연 화면 스트림 연결 중...");
-        let session = start_scrcpy_bridge(
+        let session = match start_scrcpy_bridge(
             &sdk_root,
             EMULATOR_SERIAL,
             settings.max_fps,
             settings.video_bit_rate,
         )
-        .await?;
+        .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                if let Some(emu) = state.emulator.lock().await.take() {
+                    stop_emulator(emu).await;
+                }
+                return Err(err);
+            }
+        };
         let info = session.info.clone();
         *state.scrcpy.lock().await = Some(session);
         emit_boot_status(&app, "ready", "실행 완료");
@@ -193,8 +206,21 @@ async fn stop_emulator_cmd(state: State<'_, Arc<AppState>>) -> Result<(), String
 
 #[tauri::command]
 async fn get_emulator_stats(state: State<'_, Arc<AppState>>) -> Result<EmulatorStats, String> {
-    let guard = state.emulator.lock().await;
-    Ok(collect_emulator_stats(guard.as_ref()))
+    let started_at = state
+        .emulator
+        .lock()
+        .await
+        .as_ref()
+        .map(|emu| emu.started_at);
+    let sys_monitor = state.sys_monitor.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = sys_monitor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        collect_emulator_stats(&mut guard, started_at)
+    })
+    .await
+    .map_err(|e| format!("통계 수집 실패: {}", e))
 }
 
 #[tauri::command]
@@ -206,12 +232,15 @@ async fn send_android_key(state: State<'_, Arc<AppState>>, keycode: u32) -> Resu
 #[tauri::command]
 async fn toggle_orientation(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
     let (sdk_root, next_landscape) = {
-        let mut s = state.settings.lock().await;
-        s.landscape = !s.landscape;
-        save_settings(&s)?;
-        (PathBuf::from(&s.sdk_root), s.landscape)
+        let s = state.settings.lock().await;
+        (PathBuf::from(&s.sdk_root), !s.landscape)
     };
     adb::set_orientation(&sdk_root, EMULATOR_SERIAL, next_landscape).await?;
+    {
+        let mut s = state.settings.lock().await;
+        s.landscape = next_landscape;
+        save_settings(&s)?;
+    }
     Ok(next_landscape)
 }
 
@@ -326,6 +355,7 @@ pub fn run() {
         settings: Mutex::new(initial_settings),
         emulator: Mutex::new(None),
         scrcpy: Mutex::new(None),
+        sys_monitor: Arc::new(std::sync::Mutex::new(sysinfo::System::new())),
     });
 
     let state_for_exit = app_state.clone();

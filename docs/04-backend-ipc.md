@@ -19,7 +19,7 @@
 | `stop_emulator_cmd` | — | `()` | Stops `scrcpy` bridge and shuts down QEMU (`adb emu kill`, 8s timeout, then force kill) |
 | `get_emulator_stats` | — | `EmulatorStats` | Scans host processes matching `qemu-system`/`emulator` for CPU%, RAM MB, and uptime |
 | `send_android_key` | `keycode: number` | `()` | Executes `adb -s emulator-5554 shell input keyevent <keycode>` |
-| `toggle_orientation` | — | `boolean` | Flips `settings.landscape`, saves `settings.json`, runs `wm user-rotation lock {1\|0}` and `settings put system user_rotation {1\|0}`, returns new `landscape` state |
+| `toggle_orientation` | — | `boolean` | Runs `wm user-rotation lock {1\|0}` and `settings put system user_rotation {1\|0}`, then flips and saves `settings.landscape` on success; returns new `landscape` state |
 | `install_apk_file` | `path: string` | `string` | Runs `adb -s emulator-5554 install -r <path>` |
 | `push_shared_file` | `path: string` | `string` | Creates `/sdcard/Download/Droidy` and pushes file via `adb push`; returns remote path |
 | `take_screenshot` | — | `string` | Captures `adb exec-out screencap -p` to `%LOCALAPPDATA%\Droidy\screenshots\Droidy_<YYYYMMDD_HHMMSS>.png` |
@@ -27,7 +27,7 @@
 | `open_shared_folder` | — | `()` | Ensures `shared` dir exists and opens it in OS file manager (`explorer` on Windows) |
 | `wipe_snapshot_cmd` | — | `()` | Deletes `avd/Droidy_API{api}.avd/snapshots/default_boot` for current `apiLevel` |
 | `run_debloat_now` | — | `number` | Sets animation scales to `0.0` and disables `settings.disabledPackages` via `pm disable-user --user 0`; returns count of succeeded disables |
-| `install_aehd_driver_cmd` | — | `[string, PreflightReport]` | Downloads latest AEHD zip from GitHub, runs `silent_install.bat` via UAC, verifies `aehd` service is `Running`, returns message + refreshed preflight |
+| `install_aehd_driver_cmd` | — | `[string, PreflightReport]` | Downloads pinned AEHD v2.2 zip from GitHub, verifies SHA-256, runs `silent_install.bat` via UAC, verifies `aehd` service is `Running`, returns message + refreshed preflight |
 | `enable_whpx_feature_cmd` | — | `[string, PreflightReport]` | Runs `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart` via UAC; returns message + refreshed preflight |
 
 ## Backend → Frontend Tauri Events
@@ -39,7 +39,9 @@
 
 ## Local WebSocket Streaming Protocol (`scrcpy_bridge.rs`)
 
-- **Endpoint**: `ws://127.0.0.1:<ephemeral_port>` (loopback only, started per `integrated` emulator session).
+- **Endpoint**: `ws://127.0.0.1:<ephemeral_port>/?token=<64-hex-char-csprng-token>` (loopback only, started per `integrated` emulator session).
+- **Handshake Auth**: `accept_hdr_async` validates the exact per-session `?token=` query parameter (constant-time comparison) and rejects non-local/unexpected `Origin` headers (allowing `tauri://localhost`, `http(s)://tauri.localhost`, `http://localhost:1420`, `http://127.0.0.1:1420`, or absent `Origin`).
+- **Lag Recovery**: On `broadcast::error::RecvError::Lagged`, the writer resends the cached SPS/PPS config packet and continues streaming instead of closing.
 - **Server → Client (Text JSON, sent once on connect)**:
   ```json
   { "type": "meta", "width": 720, "height": 1280, "deviceName": "..." }

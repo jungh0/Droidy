@@ -20,6 +20,7 @@ import { Translations } from "../i18n";
 
 interface SidebarProps {
   lifecycle: EmulatorLifecycle;
+  canStart: boolean;
   landscape: boolean;
   darkMode: boolean;
   t: Translations;
@@ -79,6 +80,7 @@ const ToolBtn: React.FC<ToolBtnProps> = ({
 
 export const Sidebar: React.FC<SidebarProps> = ({
   lifecycle,
+  canStart,
   landscape,
   darkMode,
   t,
@@ -112,7 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon={<Power className="w-4 h-4" />}
           label={isRunning ? t.tipPowerOff : t.tipPowerOn}
           onClick={onPowerToggle}
-          disabled={isBusy}
+          disabled={isBusy || (!isRunning && !canStart)}
           darkMode={darkMode}
           tone={isRunning ? "danger" : "default"}
         />
@@ -120,7 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon={<RotateCcw className="w-4 h-4" />}
           label={t.tipColdBoot}
           onClick={onColdBoot}
-          disabled={isBusy}
+          disabled={isBusy || !canStart}
           darkMode={darkMode}
         />
 

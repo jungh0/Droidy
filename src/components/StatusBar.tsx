@@ -28,19 +28,29 @@ export const StatusBar: React.FC<StatusBarProps> = ({
 
   useEffect(() => {
     const win = getCurrentWindow();
+    let disposed = false;
     let unlisten: (() => void) | undefined;
 
-    win.isMaximized().then(setMaximized).catch(() => {});
+    win.isMaximized().then((m) => {
+      if (!disposed) setMaximized(m);
+    }).catch(() => {});
     win
       .onResized(() => {
-        win.isMaximized().then(setMaximized).catch(() => {});
+        win.isMaximized().then((m) => {
+          if (!disposed) setMaximized(m);
+        }).catch(() => {});
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
       })
       .catch(() => {});
 
     return () => {
+      disposed = true;
       if (unlisten) unlisten();
     };
   }, []);

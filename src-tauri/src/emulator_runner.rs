@@ -265,8 +265,11 @@ pub async fn stop_emulator(mut running: RunningEmulator) {
     // Dropping `_job` ensures all child qemu-system-x86_64 processes are terminated on Windows
 }
 
-pub fn collect_emulator_stats(running: Option<&RunningEmulator>) -> EmulatorStats {
-    let Some(emu) = running else {
+pub fn collect_emulator_stats(
+    sys: &mut sysinfo::System,
+    started_at: Option<std::time::Instant>,
+) -> EmulatorStats {
+    let Some(started_at) = started_at else {
         return EmulatorStats {
             running: false,
             cpu_percent: 0.0,
@@ -276,7 +279,6 @@ pub fn collect_emulator_stats(running: Option<&RunningEmulator>) -> EmulatorStat
         };
     };
 
-    let mut sys = sysinfo::System::new();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
 
     let mut total_cpu = 0.0f32;
@@ -298,7 +300,7 @@ pub fn collect_emulator_stats(running: Option<&RunningEmulator>) -> EmulatorStat
         running: true,
         cpu_percent: ((total_cpu / cpu_count) * 10.0).round() / 10.0,
         ram_mb: total_ram_bytes / (1024 * 1024),
-        uptime_secs: emu.started_at.elapsed().as_secs(),
+        uptime_secs: started_at.elapsed().as_secs(),
         serial: EMULATOR_SERIAL.to_string(),
     }
 }
