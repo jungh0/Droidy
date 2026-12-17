@@ -10,9 +10,25 @@ permissions:
   contents: write
 
 jobs:
-  release-windows:
-    name: Build & Release (Windows x64)
-    runs-on: windows-latest
+  release:
+    name: Build & Release (${{ matrix.label }})
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            platform: windows-latest
+            rust_target: ''
+            tauri_args: --bundles nsis,msi
+          - label: macOS Apple Silicon (arm64)
+            platform: macos-latest
+            rust_target: aarch64-apple-darwin
+            tauri_args: --bundles dmg --target aarch64-apple-darwin
+          - label: macOS Intel (x64)
+            platform: macos-latest
+            rust_target: x86_64-apple-darwin
+            tauri_args: --bundles dmg --target x86_64-apple-darwin
 
     steps:
       - name: Checkout repository
@@ -26,11 +42,14 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
+          key: ${{ matrix.platform }}-${{ matrix.rust_target }}
 
       - name: Install frontend dependencies
         run: npm ci
@@ -46,18 +65,20 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'Droidy v__VERSION__'
           releaseBody: |
-            ## Droidy v__VERSION__ (Windows x64)
+            ## Droidy v__VERSION__ (Windows & macOS)
 
-            Ultra-lightweight open-source Windows Android emulator with Google Play Store built in — no Android Studio, no Java, no ads.
+            Ultra-lightweight open-source Android emulator with Google Play Store built in — no Android Studio, no Java, no ads.
 
             ### Downloads
-            - **`.exe` (NSIS Installer)** — Recommended for most Windows 10/11 users
-            - **`.msi` (Windows Installer)** — Standard MSI package
+            - **Windows**: `.exe` (NSIS Installer, recommended) or `.msi`
+            - **macOS (Apple Silicon M1–M4)**: `_aarch64.dmg` (uses native `arm64-v8a` Play Store images + Apple Hypervisor.framework)
+            - **macOS (Intel)**: `_x64.dmg`
+
+            > **macOS First Launch Note**: Because open-source builds are not Apple-notarized, run `xattr -cr /Applications/Droidy.app` once after dragging Droidy to Applications (or Right-click → Open).
 
             ### Requirements
-            - Windows 10 / 11 (64-bit)
-            - Hardware virtualization enabled in BIOS (**AMD SVM Mode** or **Intel VT-x**)
-            - **WHPX** or **AEHD** hypervisor (guided one-click setup included in Droidy)
+            - **Windows**: Windows 10/11 (64-bit), BIOS virtualization (**AMD SVM** / **Intel VT-x**), **WHPX** or **AEHD**
+            - **macOS**: macOS 13.3+ (Ventura or newer, built-in **Hypervisor.framework** — no driver install required)
           releaseDraft: false
           prerelease: false
-          args: --bundles nsis,msi
+          args: ${{ matrix.tauri_args }}

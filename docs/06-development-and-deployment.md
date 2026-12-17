@@ -36,13 +36,16 @@ All commands below match `package.json`, `src-tauri/Cargo.toml`, and `.github/wo
 
 ## Automated Release Pipeline (`.github/workflows/release.yml`)
 
-- **Trigger**: Pushing a tag matching `v*` (e.g., `v0.1.0`) or manual `workflow_dispatch`.
-- **Runner**: `windows-latest`.
+- **Trigger**: Pushing a tag matching `v*` (e.g., `v0.2.0`) or manual `workflow_dispatch`.
+- **Matrix Runners**:
+  - `windows-latest` → `--bundles nsis,msi` (`.exe` NSIS & `.msi`)
+  - `macos-latest` (`aarch64-apple-darwin`) → `--bundles dmg` (Apple Silicon `.dmg`)
+  - `macos-latest` (`x86_64-apple-darwin`) → `--bundles dmg` (Intel Mac `.dmg`)
 - **Steps**:
-  1. Checkout repository, set up Node 20 (with `npm` cache) and Rust stable (with `swatinem/rust-cache@v2` for `./src-tauri -> target`).
+  1. Checkout repository, set up Node 20 (with `npm` cache) and Rust stable (with target + `swatinem/rust-cache@v2`).
   2. `npm ci`
   3. `cargo test --manifest-path src-tauri/Cargo.toml`
-  4. `tauri-apps/tauri-action@v0` with `args: --bundles nsis,msi` → builds `.exe` (NSIS) and `.msi` installers and publishes a non-draft GitHub Release (`Droidy v__VERSION__`).
+  4. `tauri-apps/tauri-action@v0` → builds installers and publishes a non-draft GitHub Release (`Droidy v__VERSION__`).
 - **Version bumping checklist**: Keep `"version"` synchronized across `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` before tagging `vX.Y.Z`.
 - **Local bundle output paths**:
   - `src-tauri/target/release/bundle/nsis/` (`.exe`)

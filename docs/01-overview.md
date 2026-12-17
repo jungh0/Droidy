@@ -2,7 +2,7 @@
 
 ## Product Purpose & Scope
 
-**Droidy** is an open-source Windows desktop Android emulator built with Tauri v2, Rust, and React 19. Its goal is to run official Google Play Store Android images (**Android 13 / API 33** and **Android 11 / API 30**) in a lightweight single window without requiring Android Studio, Java/JDK, or commercial emulator adware.
+**Droidy** is an open-source Windows & macOS desktop Android emulator built with Tauri v2, Rust, and React 19. Its goal is to run official Google Play Store Android images (**Android 13 / API 33** and **Android 11 / API 30**, automatically selecting `arm64-v8a` on Apple Silicon Macs and `x86_64` on Windows/Intel) in a lightweight single window without requiring Android Studio, Java/JDK, or commercial emulator adware.
 
 ### Non-Goals (Observed Scope Boundaries)
 - Multi-instance management or instance cloning

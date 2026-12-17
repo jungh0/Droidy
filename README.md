@@ -2,11 +2,11 @@
   <img src="src/assets/droidy-icon.png" alt="Droidy Logo" width="96" height="96" />
   <h1>Droidy</h1>
   <p>
-    <strong>An ultra-lightweight, open-source Windows Android emulator with Google Play Store built in — no Android Studio, no Java, no ads.</strong>
+    <strong>An ultra-lightweight, open-source Windows &amp; macOS Android emulator with Google Play Store built in — no Android Studio, no Java, no ads.</strong>
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%2013.3%2B-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows & macOS" />
     <img src="https://img.shields.io/badge/Android-11%20%7C%2013%20(Play%20Store)-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 11 & 13" />
     <img src="https://img.shields.io/badge/Built%20with-Tauri%20v2%20%2B%20Rust-FFC131?style=flat-square&logo=tauri&logoColor=black" alt="Tauri v2 + Rust" />
     <img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19 + TypeScript" />
@@ -216,11 +216,13 @@ All downloaded runtimes and user data live cleanly inside a single folder:
 
 | Requirement | Details |
 | :--- | :--- |
-| **OS** | Windows 10 / 11 (64-bit) |
-| **CPU** | x86_64 with hardware virtualization enabled in BIOS (**Intel VT-x** or **AMD SVM Mode**) |
-| **Hypervisor** | **WHPX** (Windows Hypervisor Platform) or **AEHD** (Android Emulator Hypervisor Driver — installable in 1 click inside Droidy) |
+| **OS** | **Windows 10 / 11** (64-bit) or **macOS 13.3+** (Ventura or newer, Apple Silicon M1–M4 & Intel) |
+| **CPU** | **Windows**: x86_64 with BIOS virtualization (**Intel VT-x** / **AMD SVM Mode**) · **macOS**: Apple Silicon (`arm64-v8a` native images) or Intel x86_64 |
+| **Hypervisor** | **Windows**: **WHPX** or **AEHD** (1-click install inside Droidy) · **macOS**: Built-in **Hypervisor.framework (HVF)** (no driver needed) |
 | **Memory** | 8 GB RAM minimum (16 GB+ recommended for 4–8 GB guest allocation) |
 | **Storage** | 8 GB+ free disk space for Android system image & emulator runtime |
+
+> **macOS First Launch**: Open-source `.dmg` builds are unsigned/unnotarized. After dragging `Droidy.app` into `/Applications`, run `xattr -cr /Applications/Droidy.app` once in Terminal (or Right-click → Open).
 
 ---
 

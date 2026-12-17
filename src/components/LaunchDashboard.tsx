@@ -178,6 +178,8 @@ export const LaunchDashboard: React.FC<LaunchDashboardProps> = ({
   const step3Open = isExpanded("sdk", !sdkReady || provisioning);
   const step4Open = isExpanded("spec", allReady);
 
+  const isMac = preflight.osName.toLowerCase().startsWith("macos");
+  const accelLabel = isMac ? "HVF" : "WHPX";
   const biosOpt = preflight.cpuVendor === "AMD" ? "SVM Mode" : "Intel VT-x";
   const biosShort = preflight.cpuVendor === "AMD" ? "SVM" : "VT-x";
   const androidVer = settings.apiLevel === 30 ? "11" : "13";
@@ -252,7 +254,7 @@ export const LaunchDashboard: React.FC<LaunchDashboardProps> = ({
             title={t.stepVirt}
             value={
               preflight.whpxEnabled
-                ? "WHPX"
+                ? accelLabel
                 : preflight.aehdInstalled
                 ? "AEHD"
                 : !preflight.cpuVirtualizationEnabled
@@ -283,7 +285,7 @@ export const LaunchDashboard: React.FC<LaunchDashboardProps> = ({
                   <span className="text-neutral-500">{t.accelDriverLabel}</span>
                   <span className="text-neutral-900 font-medium">
                     {preflight.whpxEnabled
-                      ? "WHPX"
+                      ? accelLabel
                       : preflight.aehdInstalled
                       ? t.aehdRunning
                       : preflight.aehdDriverPresent

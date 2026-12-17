@@ -1,4 +1,4 @@
-use crate::config::{scrcpy_server_path, SCRCPY_VERSION};
+use crate::config::{host_abi, scrcpy_server_path, SCRCPY_VERSION};
 use crate::preflight::inspect_sdk_components;
 use futures_util::StreamExt;
 use quick_xml::events::Event;
@@ -40,12 +40,13 @@ pub struct ResolvedPackage {
 }
 
 /// Parses Google Android SDK repository XML (repository2-3.xml or sys-img2-3.xml)
-/// and resolves the download archive URL for the given package path and host OS.
+/// and resolves the download archive URL for the given package path, host OS, and optional host arch.
 pub fn parse_repo_package(
     xml: &str,
     target_path: &str,
     base_url: &str,
     host_os_filter: Option<&str>,
+    host_arch_filter: Option<&str>,
 ) -> Result<ResolvedPackage, String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
@@ -58,6 +59,7 @@ pub fn parse_repo_package(
     let mut current_tag = String::new();
 
     let mut archive_host_os: Option<String> = None;
+    let mut archive_host_arch: Option<String> = None;
     let mut archive_url: Option<String> = None;
     let mut archive_size: u64 = 0;
     let mut archive_sha1: Option<String> = None;
@@ -91,6 +93,7 @@ pub fn parse_repo_package(
                     in_archive = true;
                     in_complete = false;
                     archive_host_os = None;
+                    archive_host_arch = None;
                     archive_url = None;
                     archive_size = 0;
                     archive_sha1 = None;
@@ -119,6 +122,7 @@ pub fn parse_repo_package(
                     let text = e.unescape().unwrap_or_default().trim().to_string();
                     match current_tag.as_str() {
                         "host-os" => archive_host_os = Some(text),
+                        "host-arch" => archive_host_arch = Some(text),
                         "url" if in_complete => archive_url = Some(text),
                         "size" if in_complete => archive_size = text.parse::<u64>().unwrap_or(0),
                         "checksum" if in_complete => archive_sha1 = Some(text),
@@ -142,7 +146,15 @@ pub fn parse_repo_package(
                         (Some(found), Some(want)) => found.eq_ignore_ascii_case(want),
                         (Some(_), None) => true,
                     };
-                    if os_matches && (matched.is_none() || (pkg_is_stable && !matched_is_stable) || pkg_is_stable) {
+                    let arch_matches = match (&archive_host_arch, host_arch_filter) {
+                        (None, _) => true,
+                        (Some(found), Some(want)) => found.eq_ignore_ascii_case(want),
+                        (Some(_), None) => true,
+                    };
+                    if os_matches
+                        && arch_matches
+                        && (matched.is_none() || (pkg_is_stable && !matched_is_stable) || pkg_is_stable)
+                    {
                         if let Some(rel_or_abs) = archive_url.take() {
                             let full_url = if rel_or_abs.starts_with("http://")
                                 || rel_or_abs.starts_with("https://")
@@ -320,6 +332,11 @@ fn extract_zip_sync(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
             let mut outfile =
                 File::create(&out_path).map_err(|e| format!("Create extracted file failed: {}", e))?;
             io::copy(&mut entry, &mut outfile).map_err(|e| format!("Extract copy failed: {}", e))?;
+            #[cfg(unix)]
+            if let Some(mode) = entry.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode));
+            }
         }
     }
     Ok(())
@@ -347,6 +364,11 @@ pub async fn provision_sdk(
     } else {
         Some("linux")
     };
+    let host_arch = if cfg!(target_arch = "aarch64") {
+        Some("aarch64")
+    } else {
+        Some("x64")
+    };
 
     // 1. Fetch main repository XML if emulator or platform-tools missing
     if !status.has_platform_tools || !status.has_emulator {
@@ -365,7 +387,7 @@ pub async fn provision_sdk(
             .map_err(|e| format!("Failed to read repo XML: {}", e))?;
 
         if !status.has_platform_tools {
-            let pkg = parse_repo_package(&repo_xml, "platform-tools", REPO_BASE_URL, host_os)?;
+            let pkg = parse_repo_package(&repo_xml, "platform-tools", REPO_BASE_URL, host_os, host_arch)?;
             let zip_path = temp_dir.join("platform-tools.zip");
             download_file(
                 &client,
@@ -390,7 +412,7 @@ pub async fn provision_sdk(
         }
 
         if !status.has_emulator {
-            let pkg = parse_repo_package(&repo_xml, "emulator", REPO_BASE_URL, host_os)?;
+            let pkg = parse_repo_package(&repo_xml, "emulator", REPO_BASE_URL, host_os, host_arch)?;
             let zip_path = temp_dir.join("emulator.zip");
             download_file(
                 &client,
@@ -416,11 +438,12 @@ pub async fn provision_sdk(
     }
 
     // 2. Fetch Play Store system image if missing
+    let abi = host_abi();
     let has_target_sysimg = match api_level {
         30 => status.has_android_30,
         33 => status.has_android_33,
         _ => sdk_root
-            .join(format!("system-images/android-{}/google_apis_playstore/x86_64/system.img", api_level))
+            .join(format!("system-images/android-{}/google_apis_playstore/{}/system.img", api_level, abi))
             .exists(),
     };
 
@@ -440,10 +463,10 @@ pub async fn provision_sdk(
             .map_err(|e| format!("Failed to read sys-img XML: {}", e))?;
 
         let target_key = format!(
-            "system-images;android-{};google_apis_playstore;x86_64",
-            api_level
+            "system-images;android-{};google_apis_playstore;{}",
+            api_level, abi
         );
-        let pkg = parse_repo_package(&sysimg_xml, &target_key, PLAYSTORE_BASE_URL, host_os)?;
+        let pkg = parse_repo_package(&sysimg_xml, &target_key, PLAYSTORE_BASE_URL, host_os, host_arch)?;
         let zip_path = temp_dir.join(format!("sysimg-android-{}.zip", api_level));
 
         download_file(
@@ -528,7 +551,7 @@ mod tests {
           </remotePackage>
         </sdk:sdk-repository>"#;
 
-        let pkg = parse_repo_package(sample, "emulator", REPO_BASE_URL, Some("windows")).unwrap();
+        let pkg = parse_repo_package(sample, "emulator", REPO_BASE_URL, Some("windows"), Some("x64")).unwrap();
         assert_eq!(
             pkg.url,
             "https://dl.google.com/android/repository/emulator-windows_x64-12345.zip"
@@ -559,6 +582,7 @@ mod tests {
             "system-images;android-33;google_apis_playstore;x86_64",
             PLAYSTORE_BASE_URL,
             Some("windows"),
+            Some("x64"),
         )
         .unwrap();
         assert_eq!(
@@ -607,9 +631,45 @@ mod tests {
           </remotePackage>
         </sdk:sdk-repository>"#;
 
-        let pkg = parse_repo_package(sample, "emulator", REPO_BASE_URL, Some("windows")).unwrap();
+        let pkg = parse_repo_package(sample, "emulator", REPO_BASE_URL, Some("windows"), Some("x64")).unwrap();
         assert_eq!(pkg.url, "https://dl.google.com/android/repository/emulator-stable.zip");
         assert_eq!(pkg.size, 250000);
         assert_eq!(pkg.sha1.as_deref(), Some("stable-sha"));
+    }
+
+    #[test]
+    fn selects_macos_aarch64_emulator_archive() {
+        let sample = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <sdk:sdk-repository xmlns:sdk="http://schemas.android.com/sdk/android/repo/repository2/03">
+          <remotePackage path="emulator">
+            <channelRef ref="channel-0"/>
+            <archives>
+              <archive>
+                <complete>
+                  <size>491000000</size>
+                  <checksum>x64sha</checksum>
+                  <url>emulator-darwin_x64-1.zip</url>
+                </complete>
+                <host-os>macosx</host-os>
+                <host-arch>x64</host-arch>
+              </archive>
+              <archive>
+                <complete>
+                  <size>417000000</size>
+                  <checksum>arm64sha</checksum>
+                  <url>emulator-darwin_aarch64-1.zip</url>
+                </complete>
+                <host-os>macosx</host-os>
+                <host-arch>aarch64</host-arch>
+              </archive>
+            </archives>
+          </remotePackage>
+        </sdk:sdk-repository>"#;
+
+        let arm_pkg = parse_repo_package(sample, "emulator", REPO_BASE_URL, Some("macosx"), Some("aarch64")).unwrap();
+        assert_eq!(arm_pkg.url, "https://dl.google.com/android/repository/emulator-darwin_aarch64-1.zip");
+
+        let x64_pkg = parse_repo_package(sample, "emulator", REPO_BASE_URL, Some("macosx"), Some("x64")).unwrap();
+        assert_eq!(x64_pkg.url, "https://dl.google.com/android/repository/emulator-darwin_x64-1.zip");
     }
 }

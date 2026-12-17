@@ -115,8 +115,34 @@ pub fn avd_name_for_api(api_level: u32) -> String {
     format!("{}_API{}", DEFAULT_AVD_PREFIX, api_level)
 }
 
+pub fn host_abi() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "arm64-v8a"
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        "x86_64"
+    }
+}
+
+pub fn host_hw_cpu_arch() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "arm64"
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        "x86_64"
+    }
+}
+
 pub fn system_image_rel_path(api_level: u32) -> String {
-    format!("system-images/android-{}/google_apis_playstore/x86_64", api_level)
+    format!(
+        "system-images/android-{}/google_apis_playstore/{}",
+        api_level,
+        host_abi()
+    )
 }
 
 pub fn emulator_binary(sdk_root: &Path) -> PathBuf {

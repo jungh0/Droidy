@@ -1,4 +1,6 @@
-use crate::config::{avd_home_dir, avd_name_for_api, system_image_rel_path, AppSettings};
+use crate::config::{
+    avd_home_dir, avd_name_for_api, host_abi, host_hw_cpu_arch, system_image_rel_path, AppSettings,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,11 +20,13 @@ pub fn build_avd_config_ini(settings: &AppSettings) -> String {
     let audio_out = if settings.enable_audio { "yes" } else { "no" };
     let fastboot = if settings.use_quick_boot { "yes" } else { "no" };
     let avd_name = avd_name_for_api(settings.api_level);
+    let abi = host_abi();
+    let cpu_arch = host_hw_cpu_arch();
 
     format!(
         "AvdId={avd_name}
 PlayStore.enabled=true
-abi.type=x86_64
+abi.type={abi}
 avd.ini.displayname=Droidy API {api}
 avd.ini.encoding=UTF-8
 disk.dataPartition.size=8192M
@@ -37,7 +41,7 @@ hw.audioOutput={audio_out}
 hw.battery=yes
 hw.camera.back=none
 hw.camera.front=none
-hw.cpu.arch=x86_64
+hw.cpu.arch={cpu_arch}
 hw.cpu.ncore={cores}
 hw.dPad=no
 hw.device.name=pixel_6
@@ -147,6 +151,9 @@ mod tests {
         assert!(ini.contains("hw.cpu.ncore=4"));
         assert!(ini.contains("hw.gpu.mode=host"));
         assert!(ini.contains("skin.path=_no_skin"));
-        assert!(ini.contains("image.sysdir.1=system-images/android-33/google_apis_playstore/x86_64/"));
+        assert!(ini.contains(&format!(
+            "image.sysdir.1=system-images/android-33/google_apis_playstore/{}/",
+            host_abi()
+        )));
     }
 }

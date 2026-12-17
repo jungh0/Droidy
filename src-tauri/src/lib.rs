@@ -108,12 +108,13 @@ async fn start_emulator(
     let settings = state.settings.lock().await.clone();
     let sdk_root = PathBuf::from(&settings.sdk_root);
 
-    // Fast-path accelerator check: skip expensive PowerShell WMI scan if WinHvPlatform.dll is present
-    let fast_whpx_present = cfg!(target_os = "windows")
-        && std::env::var_os("SystemRoot")
-            .map(|root| PathBuf::from(root).join("System32").join("WinHvPlatform.dll").exists())
-            .unwrap_or(false);
-    if !fast_whpx_present {
+    // Fast-path accelerator check: skip expensive PowerShell WMI scan if WinHvPlatform.dll is present (or on macOS)
+    let fast_accel_present = cfg!(target_os = "macos")
+        || (cfg!(target_os = "windows")
+            && std::env::var_os("SystemRoot")
+                .map(|root| PathBuf::from(root).join("System32").join("WinHvPlatform.dll").exists())
+                .unwrap_or(false));
+    if !fast_accel_present {
         let sdk_check = sdk_root.clone();
         let preflight = tokio::task::spawn_blocking(move || run_preflight(&sdk_check))
             .await

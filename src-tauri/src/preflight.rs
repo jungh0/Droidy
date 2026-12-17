@@ -132,7 +132,25 @@ Write-Output "$vtx|$whpx|$aehdRunning|$aehdPresent|$cpuName"
     (false, false, false, false, "Unknown CPU".to_string())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn check_windows_virtualization() -> (bool, bool, bool, bool, String) {
+    let hv = Command::new("sysctl")
+        .args(["-n", "kern.hv_support"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+        .unwrap_or(false);
+    let cpu_name = Command::new("sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("Apple Silicon ({})", std::env::consts::ARCH));
+    (hv, hv, false, false, cpu_name)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn check_windows_virtualization() -> (bool, bool, bool, bool, String) {
     let kvm = Path::new("/dev/kvm").exists();
     (kvm, kvm, false, false, std::env::consts::ARCH.to_string())
@@ -140,7 +158,9 @@ fn check_windows_virtualization() -> (bool, bool, bool, bool, String) {
 
 fn detect_cpu_vendor(cpu_name: &str) -> String {
     let upper = cpu_name.to_uppercase();
-    if upper.contains("AMD") || upper.contains("RYZEN") || upper.contains("EPYC") {
+    if upper.contains("APPLE") {
+        "Apple".to_string()
+    } else if upper.contains("AMD") || upper.contains("RYZEN") || upper.contains("EPYC") {
         "AMD".to_string()
     } else if upper.contains("INTEL") || upper.contains("CORE") || upper.contains("XEON") {
         "Intel".to_string()
@@ -180,7 +200,11 @@ pub fn run_preflight(current_sdk_root: &Path) -> PreflightReport {
     let accelerator_ready = cpu_vtx && (whpx || aehd);
 
     let accelerator_summary = if whpx {
-        "Windows Hypervisor Platform (WHPX) 사용 가능".to_string()
+        if cfg!(target_os = "macos") {
+            "Apple Hypervisor.framework (HVF) 사용 가능".to_string()
+        } else {
+            "Windows Hypervisor Platform (WHPX) 사용 가능".to_string()
+        }
     } else if aehd {
         "Android Emulator Hypervisor Driver (AEHD) 사용 가능".to_string()
     } else if !cpu_vtx {
