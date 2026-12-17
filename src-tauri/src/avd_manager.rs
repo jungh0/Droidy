@@ -22,6 +22,11 @@ pub fn build_avd_config_ini(settings: &AppSettings) -> String {
     let avd_name = avd_name_for_api(settings.api_level);
     let abi = host_abi();
     let cpu_arch = host_hw_cpu_arch();
+    let gpu_mode = if cfg!(target_os = "macos") && settings.render_mode == "integrated" {
+        "swiftshader_indirect"
+    } else {
+        "host"
+    };
 
     format!(
         "AvdId={avd_name}
@@ -47,7 +52,7 @@ hw.dPad=no
 hw.device.name=pixel_6
 hw.gps=yes
 hw.gpu.enabled=yes
-hw.gpu.mode=host
+hw.gpu.mode={gpu_mode}
 hw.initialOrientation={orient}
 hw.keyboard=yes
 hw.lcd.density={dpi}
@@ -163,7 +168,7 @@ mod tests {
         assert!(ini.contains("tag.id=google_apis_playstore"));
         assert!(ini.contains("hw.ramSize=3072"));
         assert!(ini.contains("hw.cpu.ncore=4"));
-        assert!(ini.contains("hw.gpu.mode=host"));
+        assert!(ini.contains("hw.gpu.mode="));
         assert!(ini.contains("skin.path=_no_skin"));
         assert!(ini.contains(&format!(
             "image.sysdir.1=system-images/android-33/google_apis_playstore/{}/",

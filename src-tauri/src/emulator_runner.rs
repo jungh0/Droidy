@@ -109,15 +109,19 @@ impl RunningEmulator {
                     .filter(|l| {
                         l.contains("ERROR")
                             || l.contains("FATAL")
+                            || l.contains("WARNING")
                             || l.contains("acceleration")
                             || l.contains("hypervisor")
+                            || l.contains("HVF")
+                            || l.contains("GPU")
+                            || l.contains("OpenGL")
                     })
                     .cloned()
                     .collect();
                 let detail = if !important.is_empty() {
-                    important.join("\n")
+                    important.into_iter().rev().take(12).rev().collect::<Vec<_>>().join("\n")
                 } else {
-                    logs.into_iter().rev().take(6).rev().collect::<Vec<_>>().join("\n")
+                    logs.into_iter().rev().take(14).rev().collect::<Vec<_>>().join("\n")
                 };
                 Some(format!(
                     "에뮬레이터가 즉시 종료되었습니다 (exit: {}).\n{}",
@@ -139,6 +143,14 @@ pub fn build_emulator_args(
     settings: &AppSettings,
     cold_boot: bool,
 ) -> Vec<String> {
+    // On macOS headless (-no-window), `-gpu host` can fail/deadlock without a Cocoa window;
+    // use `swiftshader_indirect` for reliable headless rendering while keeping `host` on Windows & native mode.
+    let gpu_mode = if cfg!(target_os = "macos") && settings.render_mode == "integrated" {
+        "swiftshader_indirect"
+    } else {
+        "host"
+    };
+
     let mut args = vec![
         "-avd".to_string(),
         avd_name.to_string(),
@@ -147,7 +159,7 @@ pub fn build_emulator_args(
         "-no-boot-anim".to_string(),
         "-no-metrics".to_string(),
         "-gpu".to_string(),
-        "host".to_string(),
+        gpu_mode.to_string(),
         "-memory".to_string(),
         settings.ram_mb.to_string(),
         "-cores".to_string(),
@@ -323,7 +335,12 @@ mod tests {
         assert!(args.contains(&"-no-boot-anim".to_string()));
         assert!(args.contains(&"-no-audio".to_string()));
         assert!(args.contains(&"-gpu".to_string()));
-        assert!(args.contains(&"host".to_string()));
+        let expected_gpu = if cfg!(target_os = "macos") {
+            "swiftshader_indirect"
+        } else {
+            "host"
+        };
+        assert!(args.contains(&expected_gpu.to_string()));
         assert!(!args.contains(&"-no-snapshot-load".to_string()));
     }
 

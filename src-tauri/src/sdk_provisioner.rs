@@ -329,6 +329,16 @@ fn extract_zip_sync(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
             if let Some(parent) = out_path.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("Mkdir failed: {}", e))?;
             }
+            #[cfg(unix)]
+            if entry.is_symlink() {
+                let mut target = String::new();
+                io::Read::read_to_string(&mut entry, &mut target)
+                    .map_err(|e| format!("Read symlink target failed: {}", e))?;
+                let _ = fs::remove_file(&out_path);
+                std::os::unix::fs::symlink(target.trim(), &out_path)
+                    .map_err(|e| format!("Create symlink failed: {}", e))?;
+                continue;
+            }
             let mut outfile =
                 File::create(&out_path).map_err(|e| format!("Create extracted file failed: {}", e))?;
             io::copy(&mut entry, &mut outfile).map_err(|e| format!("Extract copy failed: {}", e))?;
