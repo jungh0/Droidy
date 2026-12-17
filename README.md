@@ -49,21 +49,25 @@ Running Android apps on Windows usually means choosing between two painful extre
 
 ## Key Features
 
-- **Zero-Java, Zero-Studio Provisioning**
+- **Zero-Java, Zero-Studio Provisioning & Integrity Checks**
   - The Rust backend parses Google's official SDK XML repositories (`repository2-3.xml`, `sys-img2-3.xml`) directly — automatically downloading and extracting `platform-tools`, `emulator` (QEMU), `google_apis_playstore;x86_64` system images, and `scrcpy-server` v3.1 into a self-contained `%LOCALAPPDATA%\Droidy` directory.
+  - Verifies SHA-1 for official Google SDK archives and pinned SHA-256 checksums for `scrcpy-server` v3.1 and AEHD v2.2 using atomic `.part` downloads.
 - **Official Google Play Store & ARM64 App Support**
   - Runs official **Android 13 (API 33)** and **Android 11 (API 30)** `google_apis_playstore` x86_64 images with Google's built-in `libndk_translation` for ARM64 apps.
-- **Low-Latency Single-Window Streaming**
-  - Boots QEMU headlessly (`-no-window`, `-gpu host`) and streams H.264 video via `scrcpy-server` over a local WebSocket bridge directly into a hardware-accelerated **WebCodecs `<canvas>`** (with an optional native window fallback mode).
+- **Low-Latency Single-Window Streaming & Responsive Touch**
+  - Boots QEMU headlessly (`-no-window`, `-gpu host`) and streams H.264 video via `scrcpy-server` over an authenticated local WebSocket bridge (256-bit CSPRNG session token + `Origin` allowlist) directly into a hardware-accelerated **WebCodecs `<canvas>`** (with an optional native window fallback mode).
+  - Uses `TCP_NODELAY`, native finger touch events (`POINTER_ID_GENERIC_FINGER`), and high-polling mouse throttling for responsive, zero-drop taps and drags.
+- **Auto-Boot & Fast Startup Pipeline**
+  - Once all setup checks are complete, Droidy **automatically boots Android on launch** — no extra Launch click needed (stopping via Power returns to the dashboard to adjust specs or storage).
+  - **Quick Boot** snapshots, fast-path WHPX checks, and asynchronous single-shell non-root debloating (`pm disable-user` + `0.0` animation scale) keep restarts fast (~2–5s).
+  - **Windows Job Object** process binding guarantees zero orphaned QEMU/ADB processes when closing Droidy.
 - **Hardware Acceleration & One-Click Diagnostics**
-  - Automatically inspects CPU virtualization (`Intel VT-x` / `AMD SVM`), **WHPX**, and **AEHD** driver status — with one-click AEHD installation and WHPX enablement built right into the dashboard.
-- **Truly Lightweight by Design**
-  - **Quick Boot** snapshots for 2–5 second restarts.
-  - Non-root automatic debloating (`pm disable-user`) and `0.0` animation scale.
-  - **Windows Job Object** process binding so closing Droidy guarantees zero orphaned QEMU/ADB processes.
-- **Adaptive Chrome & Smart Rotation**
+  - Automatically inspects CPU virtualization (`Intel VT-x` / `AMD SVM`), **WHPX** (verifying `WinHvPlatform.dll`), and **AEHD** driver status — with one-click AEHD installation and WHPX enablement built right into the dashboard.
+- **Adaptive Chrome & 16:9 / 9:16 Smart Rotation**
   - Clean light gallery dashboard when idle; seamlessly transitions to a sleek dark bezel with a custom frameless titlebar and docked toolbar rail when Android is running.
-  - One-click **Portrait ↔ Landscape** rotation (`wm user-rotation`) that automatically resizes the desktop window — and auto-adapts when apps or games change orientation on their own.
+  - One-click **Portrait ↔ Landscape** rotation (works even on Pixel Launcher home screen) that switches between **9:16** and **16:9**, while manual window resizing automatically snaps to keep zero black bars.
+- **In-App Storage Manager**
+  - Built-in **Settings → Storage** tab shows total `%LOCALAPPDATA%\Droidy` usage and per-component sizes (Android 13/11 images, AVD data & snapshots, QEMU, ADB, `scrcpy`, AEHD cache, screenshots, shared folder) with power-off-guarded 2-click deletion.
 - **Everyday Productivity Tools**
   - Drag & drop `.apk` files directly onto the window to install.
   - Drag & drop any other file to push it to `/sdcard/Download/Droidy` + one-click shared folder access.
@@ -95,11 +99,10 @@ Droidy automatically detects your hypervisor status:
 2. Click **Download Missing Files** in Step 3.
 3. Droidy automatically downloads and extracts `platform-tools`, `emulator`, the official `google_apis_playstore;x86_64` system image, and `scrcpy-server` into `%LOCALAPPDATA%\Droidy` — no Android Studio or Java required.
 
-### Step 4 — Configure Device Specs & Launch
+### Step 4 — Configure Device Specs & Auto-Boot
 1. Select your preferred **RAM** (`2GB–12GB`), **CPU cores** (`2C–12C`), and **Resolution** (`720p–1440p`). Options automatically scale to your host PC's hardware.
-2. Click **Launch**.
-   - **First boot** initializes the Android system image (~20–40 seconds).
-   - **Subsequent boots** resume from a Quick Boot snapshot in ~2–5 seconds.
+2. Click **Launch** for your first boot (~20–40 seconds to initialize Android).
+3. On subsequent launches, once all 4 checks are green, Droidy **automatically boots straight into Android** (~2–5 seconds via Quick Boot). Click **Power** anytime to stop Android and return to the dashboard.
 
 <div align="center">
   <img src="docs/screenshots/setup-steps.png" alt="Droidy Virtualization and Runtime Files Checklist" width="380" />
@@ -115,16 +118,15 @@ Droidy automatically detects your hypervisor status:
 
 | Control | Description |
 | :--- | :--- |
-| **Power** | Start or gracefully stop the emulator (saves a Quick Boot snapshot on stop) |
-| **Cold Boot** | Boot Android fresh without loading the saved snapshot |
-| **Rotate** | Toggle **Portrait ↔ Landscape** (`wm user-rotation`) and auto-resize the Droidy window (`500×850` ↔ `960×552`) |
+| **Power** | Start or gracefully stop the emulator (saves a Quick Boot snapshot on stop and returns to the dashboard) |
+| **Rotate** | Toggle **Portrait (9:16) ↔ Landscape (16:9)** — rotates home screen & apps and resizes the Droidy window (`500×850` ↔ `960×552`) |
 | **Volume Up / Down** | Adjust Android media & system volume |
 | **Screenshot** | Capture a crisp PNG screenshot directly into `%LOCALAPPDATA%\Droidy\screenshots` |
 | **Install APK** | Open a file picker to sideload any `.apk` into Android |
 | **Shared Folder** | Open `%LOCALAPPDATA%\Droidy\shared` in Windows File Explorer |
 | **Debloat** | Run non-root debloating (`pm disable-user`) and disable UI animations on demand |
 | **Back / Home / Recents** | Standard Android system navigation buttons |
-| **Settings** | Configure UI language, display mode, Quick Boot, auto-debloat, audio output, and snapshot reset |
+| **Settings** | Open **General** settings (language, display mode, Quick Boot, auto-debloat, audio, snapshot reset) and **Storage** manager |
 
 ### Installing Apps & APKs
 - **Google Play Store**: Open the Play Store icon on the Android home screen, sign in with your Google account, and install apps normally.
@@ -135,9 +137,9 @@ Droidy automatically detects your hypervisor status:
 - Drag and drop any non-APK file (images, PDFs, videos, archives) onto the running Droidy window — it is pushed directly to `/sdcard/Download/Droidy` inside Android.
 - Click **Shared Folder** in the sidebar to open `%LOCALAPPDATA%\Droidy\shared` on Windows.
 
-### Screen Rotation
-- Click the **Rotate** button in the sidebar to switch between portrait and landscape. Droidy updates Android's orientation and resizes the desktop window automatically.
-- When an app or game forces landscape (or returns to portrait) on its own, Droidy detects the video stream aspect ratio change and adapts the window size automatically.
+### Screen Rotation & Aspect-Ratio Resizing
+- Click the **Rotate** button in the sidebar to switch between **Portrait (9:16)** and **Landscape (16:9)**. Droidy rotates both the home screen and apps cleanly and adjusts the desktop window (`500×850` ↔ `960×552`).
+- Drag any window edge to scale the emulator up or down — Droidy automatically snaps the window height to maintain an exact **9:16** or **16:9** aspect ratio with zero black bars.
 
 <div align="center">
   <img src="docs/screenshots/landscape.png" alt="Droidy Landscape Mode with Live Telemetry" width="680" />
@@ -145,13 +147,17 @@ Droidy automatically detects your hypervisor status:
   <sub>One-click landscape rotation — window auto-resizes to 16:9 with live CPU / RAM / FPS telemetry in the titlebar</sub>
 </div>
 
-### Settings & Maintenance
-Click the **Settings** gear icon at the bottom right to configure:
-- **Language**: Switch between 15 built-in interface languages on the fly.
-- **Display Mode**: `Integrated Window` (single-window WebCodecs streaming, default) or `Native Window` (separate QEMU window fallback).
-- **Quick Boot Snapshot**: Toggle fast 2–3s resume or click **Reset Quick Boot Snapshot** for a clean boot state.
-- **Auto Non-Root Debloat**: Automatically disable unused preinstalled Google apps & animations on boot.
-- **Audio Output**: Toggle guest audio on/off to save extra host resources.
+### Settings & Storage Management
+Click the **Settings** gear icon at the bottom right to open two tabs:
+- **General**:
+  - **Language**: Switch between 15 built-in interface languages on the fly.
+  - **Display Mode**: `Integrated Window` (single-window WebCodecs streaming, default) or `Native Window` (separate QEMU window fallback).
+  - **Quick Boot Snapshot**: Toggle fast 2–3s resume or click **Reset Quick Boot Snapshot** for a clean boot state.
+  - **Auto Non-Root Debloat**: Automatically disable unused preinstalled Google apps & animations in the background on boot.
+  - **Audio Output**: Toggle guest audio on/off to save extra host resources.
+- **Storage**:
+  - View total disk space used inside `%LOCALAPPDATA%\Droidy` and exact per-item sizes (Android 13/11 images, AVD data & snapshots, QEMU engine, ADB tools, `scrcpy-server`, AEHD cache, screenshots, shared folder).
+  - Power off Android to unlock safe 2-click deletion (`Delete` → `Confirm?`) for individual items — dashboard readiness updates immediately.
 
 <div align="center">
   <img src="docs/screenshots/settings.png" alt="Droidy Settings Modal" width="380" />
@@ -168,8 +174,8 @@ Click the **Settings** gear icon at the bottom right to configure:
 | **Step 2 shows `SVM Disabled` / `VT-x Disabled`** | CPU virtualization is turned off in BIOS. Enable **SVM Mode** (AMD) or **Intel VT-x** (Intel) in BIOS/UEFI, reboot, and click **Recheck**. |
 | **AEHD installed, but service stays Stopped** | Windows Hyper-V or **Core Isolation → Memory Integrity (VBS)** is active and reserves hardware virtualization. Click **Enable WHPX** in Step 2 instead (WHPX works cleanly alongside VBS/Hyper-V). |
 | **Emulator boots but screen stays black** | Your GPU driver or WebView2 may not support WebCodecs H.264 hardware decoding. Open **Settings** and switch **Render Mode** to **Native**, then restart the emulator. |
-| **Android gets stuck on boot / snapshot corrupted** | Click **Cold Boot** in the sidebar, or open **Settings → Wipe Snapshot** and relaunch. |
-| **Want a completely clean reinstall** | Close Droidy and delete `%LOCALAPPDATA%\Droidy`. On next launch, Droidy will re-provision everything cleanly. |
+| **Android gets stuck on boot / snapshot corrupted** | Stop the emulator, open **Settings → General → Reset Quick Boot Snapshot**, and relaunch. |
+| **Want to free up disk space or clean reinstall** | Power off Android and delete individual items in **Settings → Storage**, or close Droidy and delete `%LOCALAPPDATA%\Droidy`. |
 
 ---
 
