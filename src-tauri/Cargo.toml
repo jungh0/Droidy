@@ -1,12 +1,12 @@
 [package]
-name = "android-lite"
-version = "0.3.2"
+name = "droidy"
+version = "0.3.3"
 description = "Lightweight standalone Android emulator with Google Play Store"
-authors = ["AndroidLite Contributors"]
+authors = ["Droidy Contributors"]
 edition = "2021"
 
 [lib]
-name = "android_lite_lib"
+name = "droidy_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

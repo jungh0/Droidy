@@ -17,12 +17,13 @@ All commands below match `package.json`, `src-tauri/Cargo.toml`, and `.github/wo
 | Install frontend dependencies | `npm install` (or `npm ci` in CI) | Verified in repo |
 | Run dev app (Vite + Tauri hot reload) | `npm run tauri dev` | Verified 2026-12-17 |
 | Type-check & build frontend bundle | `npm run build` (`tsc --noEmit && vite build`) | Passed 2026-12-17 |
-| Run Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml` | Passed (14/14) 2026-12-17 |
-| Build production Windows installers | `npm run tauri build` | Configured in CI (`v0.1.0`) |
+| Run frontend unit tests (Vitest) | `npm test` (`vitest run`) | Passed (11/11) 2026-12-17 |
+| Run Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml` | Passed (15/15) 2026-12-17 |
+| Build production installers | `npm run tauri build` | Configured in CI (`v0.3.3`) |
 
 ### Windows Convenience Scripts
-- `run-androidlite.bat` — installs `node_modules` if missing, then runs `npm run tauri dev`.
-- `build-androidlite.bat` — installs `node_modules` if missing, runs `npm run tauri build`, and opens `src-tauri\target\release\bundle` in Explorer.
+- `run-droidy.bat` — installs `node_modules` if missing, then runs `npm run tauri dev`.
+- `build-droidy.bat` — installs `node_modules` if missing, runs `npm run tauri build`, and opens `src-tauri\target\release\bundle` in Explorer.
 
 ## Environment Variables
 
@@ -44,8 +45,9 @@ All commands below match `package.json`, `src-tauri/Cargo.toml`, and `.github/wo
 - **Steps**:
   1. Checkout repository, set up Node 20 (with `npm` cache) and Rust stable (with target + `swatinem/rust-cache@v2`).
   2. `npm ci`
-  3. `cargo test --manifest-path src-tauri/Cargo.toml`
-  4. `tauri-apps/tauri-action@v0` → builds installers and publishes a non-draft GitHub Release (`Droidy v__VERSION__`).
+  3. `npm test`
+  4. `cargo test --manifest-path src-tauri/Cargo.toml`
+  5. `tauri-apps/tauri-action@v0` → builds installers and publishes a non-draft GitHub Release (`Droidy v__VERSION__`).
 - **Version bumping checklist**: Keep `"version"` synchronized across `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` before tagging `vX.Y.Z`.
 - **Local bundle output paths**:
   - `src-tauri/target/release/bundle/nsis/` (`.exe`)

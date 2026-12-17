@@ -39,7 +39,7 @@
 
 ## Why Droidy?
 
-Running Android apps on Windows usually means choosing between two painful extremes:
+Running Android apps on Windows or macOS usually means choosing between two painful extremes:
 - **Heavy commercial emulators** packed with ads, background telemetry, bloatware, and sluggish launchers, or
 - **Android Studio** requiring gigabytes of IDE tooling, Java/JDK configuration, and complex AVD setup.
 
@@ -50,17 +50,17 @@ Running Android apps on Windows usually means choosing between two painful extre
 ## Key Features
 
 - **Zero-Java, Zero-Studio Provisioning & Integrity Checks**
-  - The Rust backend parses Google's official SDK XML repositories (`repository2-3.xml`, `sys-img2-3.xml`) directly — automatically downloading and extracting `platform-tools`, `emulator` (QEMU), `google_apis_playstore;x86_64` system images, and `scrcpy-server` v3.1 into a self-contained `%LOCALAPPDATA%\Droidy` directory.
-  - Verifies SHA-1 for official Google SDK archives and pinned SHA-256 checksums for `scrcpy-server` v3.1 and AEHD v2.2 using atomic `.part` downloads.
-- **Official Google Play Store & ARM64 App Support**
-  - Runs official **Android 13 (API 33)** and **Android 11 (API 30)** `google_apis_playstore` x86_64 images with Google's built-in `libndk_translation` for ARM64 apps.
+  - The Rust backend parses Google's official SDK XML repositories (`repository2-3.xml`, `sys-img2-3.xml`) directly — automatically downloading and extracting `platform-tools`, `emulator` (QEMU), official `google_apis_playstore` system images (`arm64-v8a` on Apple Silicon Macs, `x86_64` on Windows & Intel Macs), and `scrcpy-server` v3.1 into a self-contained `%LOCALAPPDATA%\Droidy` (Windows) or `~/Library/Application Support/Droidy` (macOS) directory.
+  - Verifies SHA-1 for official Google SDK archives, validates Unix symlink targets against archive escape, and verifies pinned SHA-256 checksums for `scrcpy-server` v3.1 and AEHD v2.2 using atomic `.part` downloads.
+- **Official Google Play Store & Native Architecture Support**
+  - Runs official **Android 13 (API 33)** and **Android 11 (API 30)** `google_apis_playstore` images — native `arm64-v8a` on Apple Silicon (zero Rosetta) and `x86_64` with Google's built-in `libndk_translation` for ARM64 apps on Windows & Intel.
 - **Low-Latency Single-Window Streaming & Responsive Touch**
-  - Boots QEMU headlessly (`-no-window`, `-gpu host`) and streams H.264 video via `scrcpy-server` over an authenticated local WebSocket bridge (256-bit CSPRNG session token + `Origin` allowlist) directly into a hardware-accelerated **WebCodecs `<canvas>`** (with an optional native window fallback mode).
+  - Boots QEMU headlessly (`-no-window`) and streams H.264 video via `scrcpy-server` over an authenticated local WebSocket bridge (256-bit CSPRNG session token + `Origin` allowlist + clean EOF shutdown propagation) directly into a hardware-accelerated **WebCodecs `<canvas>`** (ISO `avcC` with Annex-B fallback across Chromium WebView2 and macOS WKWebView, plus an optional native window fallback mode).
   - Uses `TCP_NODELAY`, native finger touch events (`POINTER_ID_GENERIC_FINGER`), and high-polling mouse throttling for responsive, zero-drop taps and drags.
-- **Auto-Boot & Fast Startup Pipeline**
+- **Auto-Boot, Race-Free Lifecycle & Fast Startup Pipeline**
   - Once all setup checks are complete, Droidy **automatically boots Android on launch** — no extra Launch click needed (stopping via Power returns to the dashboard to adjust specs or storage).
-  - **Quick Boot** snapshots, fast-path WHPX checks, and asynchronous single-shell non-root debloating (`pm disable-user` + `0.0` animation scale) keep restarts fast (~2–5s).
-  - **Windows Job Object** process binding guarantees zero orphaned QEMU/ADB processes when closing Droidy.
+  - **Quick Boot** snapshots (with automatic single cold-boot recovery if a snapshot is stale), session-verified accelerator checks, atomic `settings.json` persistence, and asynchronous single-shell non-root debloating (`pm disable-user` + `0.0` animation scale) keep restarts fast (~2–5s).
+  - **Windows Job Object** / **Unix process-group** binding, generation-guarded start/stop transitions, and live external-exit detection guarantee zero orphaned QEMU/ADB processes.
 - **Hardware Acceleration & One-Click Diagnostics**
   - Automatically inspects CPU virtualization (`Intel VT-x` / `AMD SVM`), **WHPX** (verifying `WinHvPlatform.dll`), and **AEHD** driver status — with one-click AEHD installation and WHPX enablement built right into the dashboard.
 - **Adaptive Chrome & 16:9 / 9:16 Smart Rotation**
@@ -73,7 +73,7 @@ Running Android apps on Windows usually means choosing between two painful extre
   - Drag & drop any other file to push it to `/sdcard/Download/Droidy` + one-click shared folder access.
   - Instant screenshots, volume controls, Android navigation keys (Back / Home / Recents), and live CPU / RAM / FPS telemetry.
 - **15 Languages Built In**
-  - English, Korean, Japanese, Simplified Chinese, Traditional Chinese (TW & HK), German, Spanish (LATAM), French, Indonesian, Italian, Portuguese (BR), Thai, Turkish, and Vietnamese.
+  - English, Korean, Japanese, Simplified Chinese, Traditional Chinese (TW & HK), German, Spanish (LATAM), French, Indonesian, Italian, Portuguese (BR), Thai, Turkish, and Vietnamese — including localized boot/shutdown stages and structured backend error messages.
 
 ---
 
@@ -245,18 +245,22 @@ npm run tauri dev
 # 3. Type-check and build frontend bundle
 npm run build
 
-# 4. Run Rust unit tests
+# 4. Run frontend unit tests (Vitest)
+npm test
+
+# 5. Run Rust unit tests
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 5. Build production Windows installers (.exe NSIS & .msi)
+# 6. Build production installers (.exe / .msi on Windows, .dmg on macOS)
 npm run tauri build
 ```
 
 Built installers are output to:
-- `src-tauri/target/release/bundle/nsis/` (`.exe`)
-- `src-tauri/target/release/bundle/msi/` (`.msi`)
+- `src-tauri/target/release/bundle/nsis/` (`.exe`, Windows)
+- `src-tauri/target/release/bundle/msi/` (`.msi`, Windows)
+- `src-tauri/target/release/bundle/dmg/` (`.dmg`, macOS)
 
-> On Windows, you can also double-click `run-androidlite.bat` (dev launch) or `build-androidlite.bat` (production build).
+> On Windows, you can also double-click `run-droidy.bat` (dev launch) or `build-droidy.bat` (production build).
 
 ---
 

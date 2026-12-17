@@ -110,7 +110,7 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
 
   const mapPointerCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    if (!canvas) return null;
+    if (!canvas || videoWidth <= 0 || videoHeight <= 0) return null;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const x = ((e.clientX - rect.left) / rect.width) * videoWidth;
@@ -174,13 +174,13 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!streamConnected) return;
+    if (!streamConnected || videoWidth <= 0 || videoHeight <= 0) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const x = ((e.clientX - rect.left) / rect.width) * videoWidth;
-    const y = ((e.clientY - rect.top) / rect.height) * videoHeight;
+    const x = Math.max(0, Math.min(videoWidth - 1, ((e.clientX - rect.left) / rect.width) * videoWidth));
+    const y = Math.max(0, Math.min(videoHeight - 1, ((e.clientY - rect.top) / rect.height) * videoHeight));
     sendControl(
       encodeScrollEvent(
         x,

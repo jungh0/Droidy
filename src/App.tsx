@@ -27,6 +27,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { LiquidBackdrop } from "./components/LiquidBackdrop";
 import { GlassCard, GlassStyles } from "./components/liquid-glass";
 import { getTranslations, normalizeLocale } from "./i18n";
+import { localizeBackendMessage, localizeBootStage } from "./i18n/backendMessages";
 
 const DEFAULT_STATS: EmulatorStats = {
   running: false,
@@ -48,7 +49,7 @@ export const App: React.FC = () => {
   const [provisionError, setProvisionError] = useState<string | null>(null);
 
   const [lifecycle, setLifecycle] = useState<EmulatorLifecycle>("idle");
-  const [bootMessage, setBootMessage] = useState("준비 중...");
+  const [bootEvent, setBootEvent] = useState<BootStatusEvent | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [streamInfo, setStreamInfo] = useState<StreamInfo | null>(null);
   const [stats, setStats] = useState<EmulatorStats>(DEFAULT_STATS);
@@ -272,14 +273,22 @@ export const App: React.FC = () => {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  const showToast = useCallback((text: string, tone: "info" | "error" = "info") => {
-    const isErr = tone === "error" || text.includes("실패") || text.includes("오류");
-    const next = { text, tone: isErr ? ("error" as const) : ("info" as const) };
-    setToast(next);
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.text === text ? null : prev));
-    }, 3500);
-  }, []);
+  const showToast = useCallback(
+    (text: string, tone: "info" | "error" = "info") => {
+      const localized = localizeBackendMessage(text, locale) ?? text;
+      const isErr =
+        tone === "error" ||
+        text.startsWith("[ERR_") ||
+        text.includes("실패") ||
+        text.includes("오류");
+      const next = { text: localized, tone: isErr ? ("error" as const) : ("info" as const) };
+      setToast(next);
+      window.setTimeout(() => {
+        setToast((prev) => (prev?.text === localized ? null : prev));
+      }, 3500);
+    },
+    [locale]
+  );
 
   const refreshPreflight = useCallback(async () => {
     const report = await invoke<PreflightReport>("check_preflight");
@@ -310,7 +319,7 @@ export const App: React.FC = () => {
       (e) => setProgress(e.payload)
     );
     const unlistenBoot = listen<BootStatusEvent>("emulator-boot-status", (e) => {
-      setBootMessage(e.payload.message);
+      setBootEvent(e.payload);
     });
 
     return () => {
@@ -366,22 +375,34 @@ export const App: React.FC = () => {
     };
   }, [lifecycle, showToast, t]);
 
-  // Poll CPU/RAM stats while running
+  // Poll CPU/RAM stats while running (and detect external QEMU exit)
   useEffect(() => {
     if (lifecycle !== "running") {
       setStats(DEFAULT_STATS);
       return;
     }
+    let cancelled = false;
     const timer = window.setInterval(async () => {
       try {
         const st = await invoke<EmulatorStats>("get_emulator_stats");
+        if (cancelled) return;
+        if (!st.running) {
+          setStats(DEFAULT_STATS);
+          setStreamInfo(null);
+          setLifecycle("idle");
+          void resizeWindowForOrientation(false, true);
+          return;
+        }
         setStats(st);
       } catch {
         // ignore
       }
     }, 2000);
-    return () => window.clearInterval(timer);
-  }, [lifecycle]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [lifecycle, resizeWindowForOrientation]);
 
   const handleInstallAehd = async () => {
     setInstallingAccel(true);
@@ -440,7 +461,7 @@ export const App: React.FC = () => {
     setLifecycle("booting");
     setErrorMessage(null);
     setProvisionError(null);
-    setBootMessage(coldBoot ? "콜드 부팅 시작 중..." : "에뮬레이터 시작 중...");
+    setBootEvent({ stage: "spawning", message: "" });
     try {
       const info = await invoke<StreamInfo | null>("start_emulator", { coldBoot });
       setStreamInfo(info);
@@ -478,7 +499,7 @@ export const App: React.FC = () => {
 
   const handleStopEmulator = async () => {
     setLifecycle("stopping");
-    setBootMessage("Quick Boot 스냅샷 저장 중...");
+    setBootEvent({ stage: "stopping", message: "" });
     setStreamInfo(null);
     try {
       await invoke("stop_emulator_cmd");
@@ -648,12 +669,15 @@ export const App: React.FC = () => {
           <EmulatorCanvas
             canvasRef={canvasRef}
             lifecycle={lifecycle}
-            bootMessage={bootMessage}
-            errorMessage={
+            bootMessage={
+              bootEvent ? localizeBootStage(bootEvent.stage, locale, bootEvent.message) : t.bootingTitle
+            }
+            errorMessage={localizeBackendMessage(
               lifecycle === "running"
                 ? streamError
-                : errorMessage || provisionError || streamError
-            }
+                : errorMessage || provisionError || streamError,
+              locale
+            )}
             settings={settings}
             preflight={preflight}
             provisioning={provisioning}

@@ -7,7 +7,7 @@ mod scrcpy_bridge;
 mod sdk_provisioner;
 mod storage;
 
-use config::{load_settings, save_settings, screenshots_dir, shared_dir, AppSettings};
+use config::{load_settings, save_settings, shared_dir, AppSettings};
 use emulator_runner::{
     collect_emulator_stats, spawn_emulator, stop_emulator, EmulatorStats, RunningEmulator,
     EMULATOR_SERIAL,
@@ -17,6 +17,7 @@ use scrcpy_bridge::{start_scrcpy_bridge, ScrcpySession, StreamInfo};
 use storage::StorageSummary;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Mutex;
@@ -26,6 +27,20 @@ struct AppState {
     emulator: Mutex<Option<RunningEmulator>>,
     scrcpy: Mutex<Option<ScrcpySession>>,
     sys_monitor: Arc<std::sync::Mutex<sysinfo::System>>,
+    lifecycle_gen: AtomicU64,
+    accelerator_verified: AtomicBool,
+}
+
+async fn stop_all_sessions(state: &AppState) {
+    state.lifecycle_gen.fetch_add(1, Ordering::SeqCst);
+    let scrcpy = state.scrcpy.lock().await.take();
+    if let Some(scrcpy) = scrcpy {
+        scrcpy.stop().await;
+    }
+    let emu = state.emulator.lock().await.take();
+    if let Some(emu) = emu {
+        stop_emulator(emu).await;
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,17 +70,22 @@ async fn update_settings(
     state: State<'_, Arc<AppState>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    let mut guard = state.settings.lock().await;
     save_settings(&settings)?;
-    *state.settings.lock().await = settings.clone();
+    *guard = settings.clone();
     Ok(settings)
 }
 
 #[tauri::command]
 async fn check_preflight(state: State<'_, Arc<AppState>>) -> Result<PreflightReport, String> {
     let sdk_root = state.settings.lock().await.sdk_root.clone();
-    tokio::task::spawn_blocking(move || run_preflight(Path::new(&sdk_root)))
+    let report = tokio::task::spawn_blocking(move || run_preflight(Path::new(&sdk_root)))
         .await
-        .map_err(|e| format!("Preflight failed: {}", e))
+        .map_err(|e| format!("Preflight failed: {}", e))?;
+    state
+        .accelerator_verified
+        .store(report.accelerator_ready, Ordering::SeqCst);
+    Ok(report)
 }
 
 #[tauri::command]
@@ -86,9 +106,13 @@ async fn start_provisioning(
         save_settings(&s)?;
     }
 
-    tokio::task::spawn_blocking(move || run_preflight(&path))
+    let report = tokio::task::spawn_blocking(move || run_preflight(&path))
         .await
-        .map_err(|e| format!("Preflight refresh failed: {}", e))
+        .map_err(|e| format!("Preflight refresh failed: {}", e))?;
+    state
+        .accelerator_verified
+        .store(report.accelerator_ready, Ordering::SeqCst);
+    Ok(report)
 }
 
 #[tauri::command]
@@ -97,7 +121,8 @@ async fn start_emulator(
     state: State<'_, Arc<AppState>>,
     cold_boot: bool,
 ) -> Result<Option<StreamInfo>, String> {
-    // Stop any existing session first (drop MutexGuard before awaiting shutdown)
+    // Advance generation to invalidate any overlapping start_emulator, then stop prior sessions.
+    let my_gen = state.lifecycle_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let old_scrcpy = state.scrcpy.lock().await.take();
     if let Some(old_scrcpy) = old_scrcpy {
         old_scrcpy.stop().await;
@@ -107,31 +132,57 @@ async fn start_emulator(
         stop_emulator(old_emu).await;
     }
 
+    if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+        return Err("[ERR_BOOT_CANCELLED] 에뮬레이터 실행이 중단되었습니다.".to_string());
+    }
+
     let settings = state.settings.lock().await.clone();
     let sdk_root = PathBuf::from(&settings.sdk_root);
 
-    // Fast-path accelerator check: skip expensive PowerShell WMI scan if WinHvPlatform.dll is present (or on macOS)
-    let fast_accel_present = cfg!(target_os = "macos")
-        || (cfg!(target_os = "windows")
-            && std::env::var_os("SystemRoot")
-                .map(|root| PathBuf::from(root).join("System32").join("WinHvPlatform.dll").exists())
-                .unwrap_or(false));
-    if !fast_accel_present {
-        let sdk_check = sdk_root.clone();
-        let preflight = tokio::task::spawn_blocking(move || run_preflight(&sdk_check))
-            .await
-            .map_err(|e| format!("환경 확인 실패: {}", e))?;
-        if !preflight.accelerator_ready {
-            return Err(
-                "하드웨어 가상화 가속(WHPX 또는 AEHD)이 꺼져 있습니다. 화면의 'AEHD 자동 설치' 또는 'WHPX 켜기'를 먼저 진행해 주세요."
-                    .to_string(),
-            );
+    // Verified accelerator check: instant on macOS/Linux; uses session-verified preflight cache on Windows
+    // so we never bypass `accelerator_ready` when HypervisorPresent or VT-x is disabled.
+    let accel_ready = match preflight::fast_accelerator_ready() {
+        Some(ready) => {
+            state.accelerator_verified.store(ready, Ordering::SeqCst);
+            ready
         }
+        None => {
+            if state.accelerator_verified.load(Ordering::SeqCst) {
+                true
+            } else {
+                let sdk_check = sdk_root.clone();
+                let preflight = tokio::task::spawn_blocking(move || run_preflight(&sdk_check))
+                    .await
+                    .map_err(|e| format!("환경 확인 실패: {}", e))?;
+                state
+                    .accelerator_verified
+                    .store(preflight.accelerator_ready, Ordering::SeqCst);
+                preflight.accelerator_ready
+            }
+        }
+    };
+    if !accel_ready {
+        return Err(
+            "[ERR_ACCEL_OFF] 하드웨어 가상화 가속(WHPX 또는 AEHD)이 꺼져 있습니다. 화면의 'AEHD 자동 설치' 또는 'WHPX 켜기'를 먼저 진행해 주세요."
+                .to_string(),
+        );
+    }
+
+    if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+        return Err("[ERR_BOOT_CANCELLED] 에뮬레이터 실행이 중단되었습니다.".to_string());
     }
 
     emit_boot_status(&app, "spawning", "QEMU 경량 에뮬레이터 시작 중...");
     let running = spawn_emulator(&settings, cold_boot)?;
-    *state.emulator.lock().await = Some(running);
+    {
+        let mut guard = state.emulator.lock().await;
+        if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+            drop(guard);
+            stop_emulator(running).await;
+            return Err("에뮬레이터 실행이 중단되었습니다.".to_string());
+        }
+        *guard = Some(running);
+    }
 
     emit_boot_status(&app, "booting", "Android OS 부팅 대기 중...");
     let _ = adb::run_adb(&sdk_root, None, &["start-server"]).await;
@@ -144,6 +195,9 @@ async fn start_emulator(
     let mut deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
     let mut booted = false;
     while tokio::time::Instant::now() < deadline {
+        if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+            return Err("에뮬레이터 실행이 중단되었습니다.".to_string());
+        }
         enum LoopCheck {
             Continue,
             StoppedExternally,
@@ -151,14 +205,18 @@ async fn start_emulator(
         }
         let check = {
             let mut guard = state.emulator.lock().await;
-            match guard.as_mut() {
-                None => LoopCheck::StoppedExternally,
-                Some(emu) => {
-                    if let Some(err_msg) = emu.check_exited_error() {
-                        *guard = None;
-                        LoopCheck::Exited(err_msg)
-                    } else {
-                        LoopCheck::Continue
+            if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+                LoopCheck::StoppedExternally
+            } else {
+                match guard.as_mut() {
+                    None => LoopCheck::StoppedExternally,
+                    Some(emu) => {
+                        if let Some(err_msg) = emu.check_exited_error() {
+                            *guard = None;
+                            LoopCheck::Exited(err_msg)
+                        } else {
+                            LoopCheck::Continue
+                        }
                     }
                 }
             }
@@ -171,10 +229,21 @@ async fn start_emulator(
                 if !retried_cold {
                     // Quick Boot snapshot may be stale/corrupted: automatically wipe and retry once with cold boot
                     retried_cold = true;
-                    emit_boot_status(&app, "spawning", "스냅샷 복구 중 — 클린 부팅으로 재시도...");
+                    emit_boot_status(&app, "recovering", "스냅샷 복구 중 — 클린 부팅으로 재시도...");
                     let _ = avd_manager::wipe_quick_boot_snapshot(settings.api_level);
+                    if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+                        return Err("에뮬레이터 실행이 중단되었습니다.".to_string());
+                    }
                     let retry_emu = spawn_emulator(&settings, true)?;
-                    *state.emulator.lock().await = Some(retry_emu);
+                    {
+                        let mut guard = state.emulator.lock().await;
+                        if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+                            drop(guard);
+                            stop_emulator(retry_emu).await;
+                            return Err("에뮬레이터 실행이 중단되었습니다.".to_string());
+                        }
+                        *guard = Some(retry_emu);
+                    }
                     deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
                     continue;
                 }
@@ -197,11 +266,22 @@ async fn start_emulator(
         tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
     }
     if !booted {
-        let emu = state.emulator.lock().await.take();
+        let emu = {
+            let mut guard = state.emulator.lock().await;
+            if state.lifecycle_gen.load(Ordering::SeqCst) == my_gen {
+                guard.take()
+            } else {
+                None
+            }
+        };
         if let Some(emu) = emu {
             stop_emulator(emu).await;
         }
-        return Err("에뮬레이터 부팅 시간 초과 (sys.boot_completed != 1)".to_string());
+        return Err("[ERR_BOOT_TIMEOUT] 에뮬레이터 부팅 시간 초과 (sys.boot_completed != 1)".to_string());
+    }
+
+    if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+        return Err("[ERR_BOOT_CANCELLED] 에뮬레이터 실행이 중단되었습니다.".to_string());
     }
 
     // Run non-root debloat asynchronously so it never delays screen streaming
@@ -225,7 +305,14 @@ async fn start_emulator(
         {
             Ok(s) => s,
             Err(err) => {
-                let emu = state.emulator.lock().await.take();
+                let emu = {
+                    let mut guard = state.emulator.lock().await;
+                    if state.lifecycle_gen.load(Ordering::SeqCst) == my_gen {
+                        guard.take()
+                    } else {
+                        None
+                    }
+                };
                 if let Some(emu) = emu {
                     stop_emulator(emu).await;
                 }
@@ -233,36 +320,51 @@ async fn start_emulator(
             }
         };
         let info = session.info.clone();
-        *state.scrcpy.lock().await = Some(session);
+        {
+            let mut guard = state.scrcpy.lock().await;
+            if state.lifecycle_gen.load(Ordering::SeqCst) != my_gen {
+                drop(guard);
+                session.stop().await;
+                return Err("에뮬레이터 실행이 중단되었습니다.".to_string());
+            }
+            *guard = Some(session);
+        }
         emit_boot_status(&app, "ready", "실행 완료");
         Ok(Some(info))
     } else {
-        emit_boot_status(&app, "ready", "외부 창 모드로 실행 완료");
+        emit_boot_status(&app, "ready_native", "외부 창 모드로 실행 완료");
         Ok(None)
     }
 }
 
 #[tauri::command]
 async fn stop_emulator_cmd(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let scrcpy = state.scrcpy.lock().await.take();
-    if let Some(scrcpy) = scrcpy {
-        scrcpy.stop().await;
-    }
-    let emu = state.emulator.lock().await.take();
-    if let Some(emu) = emu {
-        stop_emulator(emu).await;
-    }
+    stop_all_sessions(&state).await;
     Ok(())
 }
 
 #[tauri::command]
 async fn get_emulator_stats(state: State<'_, Arc<AppState>>) -> Result<EmulatorStats, String> {
-    let started_at = state
-        .emulator
-        .lock()
-        .await
-        .as_ref()
-        .map(|emu| emu.started_at);
+    let (started_at, exited) = {
+        let mut guard = state.emulator.lock().await;
+        match guard.as_mut() {
+            Some(emu) => {
+                if matches!(emu.child.try_wait(), Ok(Some(_))) {
+                    *guard = None;
+                    (None, true)
+                } else {
+                    (Some(emu.started_at), false)
+                }
+            }
+            None => (None, false),
+        }
+    };
+    if exited {
+        let scrcpy = state.scrcpy.lock().await.take();
+        if let Some(scrcpy) = scrcpy {
+            scrcpy.stop().await;
+        }
+    }
     let sys_monitor = state.sys_monitor.clone();
     tokio::task::spawn_blocking(move || {
         let mut guard = sys_monitor
@@ -304,16 +406,6 @@ async fn toggle_orientation(
 }
 
 #[tauri::command]
-async fn set_display_size(
-    state: State<'_, Arc<AppState>>,
-    width: u32,
-    height: u32,
-) -> Result<(u32, u32), String> {
-    let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
-    adb::set_display_size(&sdk_root, EMULATOR_SERIAL, width, height).await
-}
-
-#[tauri::command]
 async fn install_apk_file(
     state: State<'_, Arc<AppState>>,
     path: String,
@@ -336,18 +428,6 @@ async fn take_screenshot(state: State<'_, Arc<AppState>>) -> Result<String, Stri
     let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
     let saved = adb::capture_screenshot(&sdk_root, EMULATOR_SERIAL).await?;
     Ok(saved.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-async fn get_app_folders() -> Result<(String, String), String> {
-    let shared = shared_dir();
-    let shots = screenshots_dir();
-    let _ = std::fs::create_dir_all(&shared);
-    let _ = std::fs::create_dir_all(&shots);
-    Ok((
-        shared.to_string_lossy().to_string(),
-        shots.to_string_lossy().to_string(),
-    ))
 }
 
 #[tauri::command]
@@ -382,7 +462,7 @@ async fn open_shared_folder() -> Result<(), String> {
 async fn wipe_snapshot_cmd(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     if state.emulator.lock().await.is_some() || state.scrcpy.lock().await.is_some() {
         return Err(
-            "안드로이드 전원이 꺼진 상태에서만 스냅샷을 초기화할 수 있습니다.".to_string(),
+            "[ERR_POWER_OFF_REQUIRED] 안드로이드 전원이 꺼진 상태에서만 스냅샷을 초기화할 수 있습니다.".to_string(),
         );
     }
     let api_level = state.settings.lock().await.api_level;
@@ -407,6 +487,9 @@ async fn install_aehd_driver_cmd(
     let report = tokio::task::spawn_blocking(move || run_preflight(Path::new(&sdk_root)))
         .await
         .map_err(|e| format!("환경 재검사 실패: {}", e))?;
+    state
+        .accelerator_verified
+        .store(report.accelerator_ready, Ordering::SeqCst);
     Ok((msg, report))
 }
 
@@ -419,6 +502,9 @@ async fn enable_whpx_feature_cmd(
     let report = tokio::task::spawn_blocking(move || run_preflight(Path::new(&sdk_root)))
         .await
         .map_err(|e| format!("환경 재검사 실패: {}", e))?;
+    state
+        .accelerator_verified
+        .store(report.accelerator_ready, Ordering::SeqCst);
     Ok((msg, report))
 }
 
@@ -437,18 +523,22 @@ async fn delete_storage_item(
 ) -> Result<(StorageSummary, PreflightReport), String> {
     if state.emulator.lock().await.is_some() || state.scrcpy.lock().await.is_some() {
         return Err(
-            "안드로이드 전원이 꺼진 상태에서만 설치된 파일을 삭제할 수 있습니다.".to_string(),
+            "[ERR_POWER_OFF_REQUIRED] 안드로이드 전원이 꺼진 상태에서만 설치된 파일을 삭제할 수 있습니다.".to_string(),
         );
     }
     let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
-    tokio::task::spawn_blocking(move || {
+    let (summary, report) = tokio::task::spawn_blocking(move || {
         storage::delete_item(&sdk_root, &item_id)?;
         let summary = storage::inspect_storage(&sdk_root);
         let report = run_preflight(&sdk_root);
         Ok::<_, String>((summary, report))
     })
     .await
-    .map_err(|e| format!("저장소 삭제 작업 오류: {}", e))?
+    .map_err(|e| format!("저장소 삭제 작업 오류: {}", e))??;
+    state
+        .accelerator_verified
+        .store(report.accelerator_ready, Ordering::SeqCst);
+    Ok((summary, report))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -459,6 +549,8 @@ pub fn run() {
         emulator: Mutex::new(None),
         scrcpy: Mutex::new(None),
         sys_monitor: Arc::new(std::sync::Mutex::new(sysinfo::System::new())),
+        lifecycle_gen: AtomicU64::new(0),
+        accelerator_verified: AtomicBool::new(false),
     });
 
     let state_for_exit = app_state.clone();
@@ -477,11 +569,9 @@ pub fn run() {
             get_emulator_stats,
             send_android_key,
             toggle_orientation,
-            set_display_size,
             install_apk_file,
             push_shared_file,
             take_screenshot,
-            get_app_folders,
             open_shared_folder,
             wipe_snapshot_cmd,
             run_debloat_now,
@@ -494,14 +584,7 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 let st = state_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
-                    let scrcpy = st.scrcpy.lock().await.take();
-                    if let Some(scrcpy) = scrcpy {
-                        scrcpy.stop().await;
-                    }
-                    let emu = st.emulator.lock().await.take();
-                    if let Some(emu) = emu {
-                        stop_emulator(emu).await;
-                    }
+                    stop_all_sessions(&st).await;
                 });
             }
         })

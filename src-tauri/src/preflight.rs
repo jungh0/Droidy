@@ -176,6 +176,29 @@ fn detect_cpu_vendor(cpu_name: &str) -> String {
     }
 }
 
+/// Fast non-Windows hardware virtualization check (~2ms on macOS, instant on Linux).
+/// Returns `None` on Windows so callers use cached preflight state or full `run_preflight`.
+pub fn fast_accelerator_ready() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let hv = Command::new("sysctl")
+            .args(["-n", "kern.hv_support"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")
+            .unwrap_or(false);
+        return Some(hv);
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        return Some(Path::new("/dev/kvm").exists());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        None
+    }
+}
+
 pub fn run_preflight(current_sdk_root: &Path) -> PreflightReport {
     let mut sys = sysinfo::System::new_all();
     sys.refresh_memory();

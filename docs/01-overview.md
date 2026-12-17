@@ -37,7 +37,6 @@ Verified directly from `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/ta
 ### Partial / Unexposed / Legacy Areas
 - **Existing SDK reuse**: `preflight.rs` detects `ANDROID_SDK_ROOT` / `ANDROID_HOME` / `%LOCALAPPDATA%\Android\Sdk` and `AppSettings` includes `useExistingSdk`, but `LaunchDashboard.tsx` does not expose a UI toggle to reuse an existing SDK; it always provisions into `settings.sdkRoot`.
 - **Streaming quality & debloat package editors**: `maxFps`, `videoBitRate`, and `disabledPackages` are persisted in `settings.json` and consumed by Rust, but `SettingsModal.tsx` does not provide UI controls to edit them.
-- **Legacy naming**: `package.json`, `src-tauri/Cargo.toml` (`android-lite` / `android_lite_lib`), `run-androidlite.bat`, and `build-androidlite.bat` still use the pre-rename `android-lite` / `AndroidLite` identifier.
 
 ## Top-Level Repository Map
 
@@ -50,10 +49,10 @@ Droidy/
 ├── README.md                       # Public project overview, guides, and screenshots
 ├── AGENTS.md                       # Documentation maintenance contract
 ├── package.json / vite.config.ts   # Frontend manifest and Vite dev/build config
-└── run-androidlite.bat / build-androidlite.bat  # Windows convenience scripts
+└── run-droidy.bat / build-droidy.bat  # Windows convenience scripts
 ```
 
 ## Verification Status
 
-- **Code reading**: Full first-party pass completed on 2026-12-17 at revision `3016b56`.
-- **Runtime / build checks**: `npm run build` (`tsc --noEmit && vite build`) and `cargo test --manifest-path src-tauri/Cargo.toml` (14/14 tests) passed on 2026-12-17.
+- **Code reading**: Full first-party pass completed on 2026-12-17 (`v0.3.3`).
+- **Runtime / build checks**: `npm run build` (`tsc --noEmit && vite build`), `npm test` (Vitest, 11/11 tests), and `cargo test --manifest-path src-tauri/Cargo.toml` (15/15 tests) passed on 2026-12-17.

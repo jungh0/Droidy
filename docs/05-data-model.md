@@ -46,7 +46,7 @@ Authoritative Rust definition: `src-tauri/src/config.rs` (`AppSettings` & `Resol
 
 ### Serialization & Fallback Semantics
 - `load_settings()` (`config.rs:144`) parses `settings.json`; if missing or invalid JSON/schema, it silently falls back to `AppSettings::default()` without migrating or overwriting the file until `save_settings()` is called.
-- `save_settings()` creates parent directories and writes pretty-printed JSON non-atomically via `fs::write`.
+- `save_settings()` creates parent directories and writes pretty-printed JSON atomically via `settings.json.tmp` followed by `fs::rename` (cleaning up the temp file on failure), while `update_settings` holds the `state.settings` mutex across the write.
 
 ## Generated AVD Configuration (`avd_manager.rs`)
 

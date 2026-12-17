@@ -234,15 +234,23 @@ pub fn load_settings() -> AppSettings {
     AppSettings::default()
 }
 
-pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
-    let path = settings_file_path();
+fn save_settings_to_path(path: &Path, settings: &AppSettings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {}", e))?;
     }
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("Failed to serialize settings: {}", e))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write settings: {}", e))?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json).map_err(|e| format!("Failed to write temp settings: {}", e))?;
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize settings: {}", e));
+    }
     Ok(())
+}
+
+pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    save_settings_to_path(&settings_file_path(), settings)
 }
 
 #[cfg(test)]
@@ -291,6 +299,28 @@ mod tests {
         {
             assert!(emulator_arch_valid(&tmp));
         }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn save_settings_to_path_overwrites_atomically() {
+        let tmp = std::env::temp_dir().join(format!("droidy_settings_atomic_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let path = tmp.join("settings.json");
+
+        let mut s1 = AppSettings::default();
+        s1.ram_mb = 4096;
+        save_settings_to_path(&path, &s1).unwrap();
+        assert!(!path.with_extension("json.tmp").exists());
+
+        let mut s2 = AppSettings::default();
+        s2.ram_mb = 6144;
+        save_settings_to_path(&path, &s2).unwrap();
+        assert!(!path.with_extension("json.tmp").exists());
+
+        let parsed: AppSettings = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed.ram_mb, 6144);
 
         let _ = fs::remove_dir_all(&tmp);
     }

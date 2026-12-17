@@ -1,7 +1,7 @@
 # Droidy Documentation
 
 - **Analysis date**: 2026-12-17
-- **Inspected revision**: `3016b56` (`main`, tag `v0.1.0`)
+- **Inspected revision**: `v0.3.3` (`main`, 2026-12-17)
 - **Coverage mode**: Full pass over all first-party source, config, script, workflow, and documentation files (see [08-file-index.md](08-file-index.md) for exact read vs. grouped vendored/generated coverage)
 
 ## Recommended Reading Order
@@ -9,7 +9,7 @@
 1. [01-overview.md](01-overview.md) — Product scope, technology stack, implemented vs. partial features, repository map
 2. [02-architecture.md](02-architecture.md) — Tauri v2 + Rust + QEMU + `scrcpy` + WebCodecs architecture and critical runtime flows
 3. [03-frontend.md](03-frontend.md) — React 19 UI shell, state, WebCodecs canvas, Liquid Glass components, and 15-locale i18n
-4. [04-backend-ipc.md](04-backend-ipc.md) — All 21 Tauri IPC commands, backend events, and the local WebSocket binary protocol
+4. [04-backend-ipc.md](04-backend-ipc.md) — All 19 Tauri IPC commands, backend events, and the local WebSocket binary protocol
 5. [05-data-model.md](05-data-model.md) — `AppSettings` schema, `%LOCALAPPDATA%\Droidy` layout, and AVD `config.ini` generation
 6. [06-development-and-deployment.md](06-development-and-deployment.md) — Local dev/build/test commands, environment variables, and GitHub Actions release pipeline
 7. [07-security-and-known-issues.md](07-security-and-known-issues.md) — Observed security posture, runtime caveats, dead code, and code-vs-docs findings

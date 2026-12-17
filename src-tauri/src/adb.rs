@@ -43,27 +43,6 @@ pub async fn send_keyevent(sdk_root: &Path, serial: &str, keycode: u32) -> Resul
     Ok(())
 }
 
-pub async fn set_display_size(
-    sdk_root: &Path,
-    serial: &str,
-    width: u32,
-    height: u32,
-) -> Result<(u32, u32), String> {
-    let mut w = (width.clamp(368, 1920) / 16) * 16;
-    let h = (height.clamp(368, 1920) / 16) * 16;
-    // Android 13 DisplayCutout.computeSafeInsets throws UnsupportedOperationException if width == height
-    if w == h {
-        w = if w + 16 <= 1920 { w + 16 } else { w - 16 };
-    }
-    let dpi = ((w.min(h) * 160) / 480).clamp(160, 480);
-    let script = format!(
-        "settings put system accelerometer_rotation 0; wm fixed-to-user-rotation enabled; wm set-ignore-orientation-request true; wm user-rotation lock 0; settings put system user_rotation 0; wm size {}x{}; wm density {}",
-        w, h, dpi
-    );
-    run_adb(sdk_root, Some(serial), &["shell", &script]).await?;
-    Ok((w, h))
-}
-
 pub async fn reset_display_size(sdk_root: &Path, serial: &str) {
     let _ = run_adb(
         sdk_root,
@@ -143,6 +122,31 @@ pub async fn push_file_to_android(
     Ok(remote_path)
 }
 
+fn build_debloat_script(packages: &[String]) -> String {
+    let mut script = String::from(
+        "settings put global window_animation_scale 0.0; \
+         settings put global transition_animation_scale 0.0; \
+         settings put global animator_duration_scale 0.0",
+    );
+
+    for pkg in packages {
+        let p = pkg.trim();
+        if !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+        {
+            script.push_str(&format!(
+                "; pm disable-user --user 0 {} >/dev/null 2>&1 && echo OK",
+                p
+            ));
+        }
+    }
+
+    // Ensure the shell command exits 0 even if the last package is absent or cannot be disabled.
+    script.push_str("; true");
+    script
+}
+
 /// Applies non-root lightweight optimizations in a single ADB shell call:
 /// 1) Disables animations (0.0 scale)
 /// 2) Disables user-selected bloatware packages via `pm disable-user --user 0`
@@ -151,27 +155,7 @@ pub async fn apply_lightweight_debloat(
     serial: &str,
     packages: &[String],
 ) -> Result<usize, String> {
-    let mut script = String::from(
-        "settings put global window_animation_scale 0.0; \
-         settings put global transition_animation_scale 0.0; \
-         settings put global animator_duration_scale 0.0",
-    );
-
-    let mut valid_pkgs = Vec::new();
-    for pkg in packages {
-        let p = pkg.trim();
-        if !p.is_empty()
-            && p.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
-        {
-            valid_pkgs.push(p);
-            script.push_str(&format!(
-                "; pm disable-user --user 0 {} >/dev/null 2>&1 && echo OK",
-                p
-            ));
-        }
-    }
-
+    let script = build_debloat_script(packages);
     let out = run_adb(sdk_root, Some(serial), &["shell", &script]).await?;
     let disabled_count = out.lines().filter(|l| l.trim() == "OK").count();
     Ok(disabled_count)
@@ -180,4 +164,25 @@ pub async fn apply_lightweight_debloat(
 pub async fn emu_kill(sdk_root: &Path, serial: &str) -> Result<(), String> {
     run_adb(sdk_root, Some(serial), &["emu", "kill"]).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debloat_script_always_ends_with_true_and_filters_invalid_packages() {
+        let empty = build_debloat_script(&[]);
+        assert!(empty.ends_with("; true"));
+
+        let script = build_debloat_script(&[
+            "com.example.good".to_string(),
+            "com.evil; rm -rf /".to_string(),
+            "com.example.last_pkg".to_string(),
+        ]);
+        assert!(script.contains("pm disable-user --user 0 com.example.good"));
+        assert!(!script.contains("rm -rf"));
+        assert!(script.contains("pm disable-user --user 0 com.example.last_pkg"));
+        assert!(script.ends_with("; true"));
+    }
 }

@@ -9,7 +9,7 @@ interface UseScrcpyStreamResult {
   sendControl: (packet: Uint8Array) => void;
 }
 
-function splitAnnexBNalUnits(data: Uint8Array): Uint8Array[] {
+export function splitAnnexBNalUnits(data: Uint8Array): Uint8Array[] {
   const units: Uint8Array[] = [];
   const len = data.length;
   let i = 0;
@@ -42,7 +42,7 @@ function splitAnnexBNalUnits(data: Uint8Array): Uint8Array[] {
   return units;
 }
 
-function buildAvcC(
+export function buildAvcC(
   spsList: Uint8Array[],
   ppsList: Uint8Array[]
 ): { codec: string; description: Uint8Array } | null {
@@ -84,7 +84,7 @@ function buildAvcC(
   return { codec, description: out };
 }
 
-function annexBToAvcc(data: Uint8Array): Uint8Array | null {
+export function annexBToAvcc(data: Uint8Array): Uint8Array | null {
   const units = splitAnnexBNalUnits(data);
   if (units.length === 0) return null;
 
@@ -103,7 +103,7 @@ function annexBToAvcc(data: Uint8Array): Uint8Array | null {
   return out;
 }
 
-function parseAvcCodecString(spsData: Uint8Array): string {
+export function parseAvcCodecString(spsData: Uint8Array): string {
   const units = splitAnnexBNalUnits(spsData);
   for (const u of units) {
     if (u.length >= 4 && (u[0] & 0x1f) === 7) {
@@ -122,8 +122,8 @@ export function useScrcpyStream(
 ): UseScrcpyStreamResult {
   const [connected, setConnected] = useState(false);
   const [fps, setFps] = useState(0);
-  const [videoWidth, setVideoWidth] = useState(720);
-  const [videoHeight, setVideoHeight] = useState(1280);
+  const [videoWidth, setVideoWidth] = useState(0);
+  const [videoHeight, setVideoHeight] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -139,15 +139,20 @@ export function useScrcpyStream(
     if (!wsUrl) {
       setConnected(false);
       setFps(0);
+      setVideoWidth(0);
+      setVideoHeight(0);
+      setError(null);
       return;
     }
 
     if (typeof VideoDecoder === "undefined") {
-      setError("이 WebView 환경은 WebCodecs VideoDecoder를 지원하지 않습니다. 설정에서 외부 창 모드로 전환해 주세요.");
+      setError("[ERR_NO_WEBCODECS]");
       return;
     }
 
     setError(null);
+    setVideoWidth(0);
+    setVideoHeight(0);
     let closed = false;
     let spsPps: Uint8Array | null = null;
     let cachedSps: Uint8Array[] = [];
@@ -182,7 +187,7 @@ export function useScrcpyStream(
       },
       error: (err) => {
         console.error("WebCodecs VideoDecoder error:", err);
-        setError(`디코더 오류: ${err.message}`);
+        setError(`[ERR_DECODER] ${err.message}`);
       },
     });
 
@@ -204,7 +209,7 @@ export function useScrcpyStream(
     };
 
     ws.onerror = () => {
-      if (!closed) setError("화면 스트림 WebSocket 연결에 실패했습니다.");
+      if (!closed) setError("[ERR_WS_DISCONNECTED]");
     };
 
     ws.onmessage = (event) => {

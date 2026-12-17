@@ -12,7 +12,7 @@
 
 | Component | Path | Responsibility |
 | :--- | :--- | :--- |
-| `App` | `src/App.tsx` | Root state (`settings`, `preflight`, `lifecycle`, `streamInfo`, `stats`, `toast`), automatic boot on startup when all requirements are met, Tauri event listeners (`provisioning-progress`, `emulator-boot-status`), native drag-and-drop handler, 2s stats polling, dynamic display sizing (`set_display_size`), and adaptive shell layout |
+| `App` | `src/App.tsx` | Root state (`settings`, `preflight`, `lifecycle`, `streamInfo`, `stats`, `toast`), automatic boot on startup when all requirements are met, Tauri event listeners (`provisioning-progress`, `emulator-boot-status`), native drag-and-drop handler, 2s stats polling (with external QEMU exit detection), stream-driven window aspect snapping, and adaptive shell layout |
 | `StatusBar` | `src/components/StatusBar.tsx` | `36px` custom frameless titlebar (`data-tauri-drag-region`), brand/status indicator, Android version pill, live CPU/RAM/FPS/uptime telemetry, and Windows minimize/maximize/close buttons |
 | `EmulatorCanvas` | `src/components/EmulatorCanvas.tsx` | Switches main viewport between `<canvas>` (integrated WebCodecs stream sized via `ResizeObserver` for exact aspect fit & touch mapping across WebView2/WKWebView, plus in-viewport error overlay), native-mode notice, `LaunchDashboard` (`idle`/`error`), booting/stopping spinner, and drag-and-drop overlay |
 | `LaunchDashboard` | `src/components/LaunchDashboard.tsx` | Guided 4-step vertical roadmap (`Android Version` → `Virtualization` → `Runtime Files` → `Device Specs`), dynamic RAM (`2–12GB`) and CPU core (`2–12C`) option builders based on host PC specs, one-click AEHD/WHPX actions, download progress bar, and bottom Launch bar |
@@ -38,7 +38,8 @@
 
 - Supports **15 locales**: `ko` (default fallback), `en`, `ja`, `zh-hans`, `zh-hant`, `zh-hk`, `de`, `es-419`, `fr`, `id`, `it`, `pt-br`, `th`, `tr`, `vi`.
 - `App.tsx` updates `document.documentElement.lang` whenever `settings.language` changes.
-- **Known gap**: Backend error and boot/provisioning status strings emitted from Rust remain hardcoded in Korean (see [07-security-and-known-issues.md](07-security-and-known-issues.md)).
+- **Backend status & error localization (`src/i18n/backendMessages.ts`)**: `localizeBootStage()` translates `emulator-boot-status` stages (`spawning`, `recovering`, `booting`, `connecting`, `ready`, `ready_native`) across all 15 locales, and `localizeBackendMessage()` translates structured `[ERR_*]` error codes from Rust and `useScrcpyStream.ts` into the active locale while passing raw OS/QEMU diagnostic output through unchanged.
+- **Unit tests (`src/lib/__tests__/*.test.ts`)**: Vitest suite (`npm test`) covering `scrcpyControl.ts` binary encoders, `useScrcpyStream.ts` H.264 Annex-B / AVCC helpers, and `backendMessages.ts` localization.
 
 ## Change-Impact Checklist
 

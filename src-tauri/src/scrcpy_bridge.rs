@@ -40,34 +40,6 @@ impl ScrcpySession {
     }
 }
 
-/// Encodes a scrcpy v3 INJECT_TOUCH_EVENT packet (32 bytes)
-#[allow(dead_code)]
-pub fn encode_touch_packet(
-    action: u8,
-    pointer_id: u64,
-    x: i32,
-    y: i32,
-    screen_width: u16,
-    screen_height: u16,
-    pressed: bool,
-) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(32);
-    buf.push(2u8); // SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT
-    buf.push(action);
-    buf.extend_from_slice(&pointer_id.to_be_bytes());
-    buf.extend_from_slice(&x.to_be_bytes());
-    buf.extend_from_slice(&y.to_be_bytes());
-    buf.extend_from_slice(&screen_width.to_be_bytes());
-    buf.extend_from_slice(&screen_height.to_be_bytes());
-    let pressure: u16 = if pressed { 0xFFFF } else { 0 };
-    buf.extend_from_slice(&pressure.to_be_bytes());
-    let action_btn: u32 = 1; // AMOTION_EVENT_BUTTON_PRIMARY
-    let buttons: u32 = if pressed { 1 } else { 0 };
-    buf.extend_from_slice(&action_btn.to_be_bytes());
-    buf.extend_from_slice(&buttons.to_be_bytes());
-    buf
-}
-
 fn generate_session_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::getrandom(&mut bytes).map_err(|e| format!("토큰 생성 실패: {}", e))?;
@@ -244,6 +216,7 @@ pub async fn start_scrcpy_bridge(
 
     // Task A: Read H.264 packets from scrcpy video socket -> broadcast to WS clients
     let frame_tx_clone = frame_tx.clone();
+    let shutdown_tx_video = shutdown_tx.clone();
     let mut shutdown_rx_video = shutdown_tx.subscribe();
     tokio::spawn(async move {
         let mut hdr = [0u8; 12];
@@ -285,10 +258,13 @@ pub async fn start_scrcpy_bridge(
                 }
             }
         }
+        // Propagate premature video socket EOF/error so Task B/C and all WS clients close promptly.
+        let _ = shutdown_tx_video.send(());
     });
 
     // Task B: Forward control packets from WS clients -> scrcpy control socket
     let mut control_writer = control_stream;
+    let shutdown_tx_ctrl = shutdown_tx.clone();
     let mut shutdown_rx_ctrl = shutdown_tx.subscribe();
     tokio::spawn(async move {
         loop {
@@ -301,6 +277,7 @@ pub async fn start_scrcpy_bridge(
                 }
             }
         }
+        let _ = shutdown_tx_ctrl.send(());
     });
 
     // Task C: Accept WebSocket connections from frontend
@@ -318,6 +295,7 @@ pub async fn start_scrcpy_bridge(
     })
     .to_string();
 
+    let shutdown_tx_ws = shutdown_tx.clone();
     let mut shutdown_rx_ws = shutdown_tx.subscribe();
     let expected_token = std::sync::Arc::new(session_token);
     tokio::spawn(async move {
@@ -331,6 +309,8 @@ pub async fn start_scrcpy_bridge(
                     let ctrl_sender = ctrl_tx.clone();
                     let cfg_cache = latest_config.clone();
                     let auth_token = expected_token.clone();
+                    let mut client_shutdown_rx = shutdown_tx_ws.subscribe();
+                    let mut writer_shutdown_rx = shutdown_tx_ws.subscribe();
 
                     tokio::spawn(async move {
                         let callback = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
@@ -363,29 +343,51 @@ pub async fn start_scrcpy_bridge(
                         let cfg_cache_writer = cfg_cache.clone();
                         let write_task = tokio::spawn(async move {
                             loop {
-                                match frame_rx.recv().await {
-                                    Ok(pkt) => {
-                                        if ws_write.send(Message::Binary(pkt.into())).await.is_err() {
-                                            break;
-                                        }
+                                tokio::select! {
+                                    _ = writer_shutdown_rx.recv() => {
+                                        let _ = ws_write.close().await;
+                                        break;
                                     }
-                                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                                        // Re-send SPS/PPS config so decoder can resync on next keyframe
-                                        if let Some(cfg) = cfg_cache_writer.read().await.clone() {
-                                            if ws_write.send(Message::Binary(cfg.into())).await.is_err() {
+                                    recv_res = frame_rx.recv() => {
+                                        match recv_res {
+                                            Ok(pkt) => {
+                                                if ws_write.send(Message::Binary(pkt.into())).await.is_err() {
+                                                    break;
+                                                }
+                                            }
+                                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                                // Re-send SPS/PPS config so decoder can resync on next keyframe
+                                                if let Some(cfg) = cfg_cache_writer.read().await.clone() {
+                                                    if ws_write.send(Message::Binary(cfg.into())).await.is_err() {
+                                                        break;
+                                                    }
+                                                }
+                                                continue;
+                                            }
+                                            Err(broadcast::error::RecvError::Closed) => {
+                                                let _ = ws_write.close().await;
                                                 break;
                                             }
                                         }
-                                        continue;
                                     }
-                                    Err(broadcast::error::RecvError::Closed) => break,
                                 }
                             }
                         });
 
-                        while let Some(Ok(msg)) = ws_read.next().await {
-                            if let Message::Binary(data) = msg {
-                                let _ = ctrl_sender.send(data.to_vec()).await;
+                        loop {
+                            tokio::select! {
+                                _ = client_shutdown_rx.recv() => break,
+                                msg = ws_read.next() => {
+                                    match msg {
+                                        Some(Ok(Message::Binary(data))) => {
+                                            if ctrl_sender.send(data.to_vec()).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        Some(Ok(_)) => {}
+                                        _ => break,
+                                    }
+                                }
                             }
                         }
                         write_task.abort();
@@ -405,19 +407,6 @@ pub async fn start_scrcpy_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn encodes_scrcpy_touch_packet_correctly() {
-        let pkt = encode_touch_packet(0, 0xFFFF_FFFF_FFFF_FFFE, 360, 640, 720, 1280, true);
-        assert_eq!(pkt.len(), 32);
-        assert_eq!(pkt[0], 2); // touch type
-        assert_eq!(pkt[1], 0); // ACTION_DOWN
-        assert_eq!(i32::from_be_bytes([pkt[10], pkt[11], pkt[12], pkt[13]]), 360);
-        assert_eq!(i32::from_be_bytes([pkt[14], pkt[15], pkt[16], pkt[17]]), 640);
-        assert_eq!(u16::from_be_bytes([pkt[18], pkt[19]]), 720);
-        assert_eq!(u16::from_be_bytes([pkt[20], pkt[21]]), 1280);
-        assert_eq!(u16::from_be_bytes([pkt[22], pkt[23]]), 0xFFFF);
-    }
 
     #[test]
     fn validates_ws_handshake_token_and_origin() {

@@ -3,11 +3,10 @@ setlocal
 cd /d "%~dp0"
 
 echo ========================================
-echo   Starting AndroidLite...
+echo   Building Droidy Installer...
 echo ========================================
 
 if not exist "node_modules" (
-    echo [1/2] Installing frontend dependencies...
     call npm install
     if errorlevel 1 (
         echo [ERROR] npm install failed.
@@ -16,11 +15,17 @@ if not exist "node_modules" (
     )
 )
 
-echo [RUN] Launching AndroidLite (Tauri Dev)...
-call npm run tauri dev
+call npm run tauri build
 
 if errorlevel 1 (
     echo.
-    echo [ERROR] AndroidLite exited with an error.
+    echo [ERROR] Build failed.
     pause
+    exit /b 1
 )
+
+echo.
+echo [DONE] Build artifacts:
+echo   src-tauri\target\release\bundle\
+explorer "src-tauri\target\release\bundle"
+pause

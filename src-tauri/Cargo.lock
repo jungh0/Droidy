@@ -44,33 +44,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "android-lite"
-version = "0.3.2"
-dependencies = [
- "chrono",
- "dirs 5.0.1",
- "futures-util",
- "getrandom 0.2.17",
- "hex",
- "quick-xml 0.37.5",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "sysinfo",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "windows-sys 0.59.0",
- "zip",
-]
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -991,6 +964,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "droidy"
+version = "0.3.3"
+dependencies = [
+ "chrono",
+ "dirs 5.0.1",
+ "futures-util",
+ "getrandom 0.2.17",
+ "hex",
+ "quick-xml 0.37.5",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "sysinfo",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "windows-sys 0.59.0",
+ "zip",
 ]
 
 [[package]]

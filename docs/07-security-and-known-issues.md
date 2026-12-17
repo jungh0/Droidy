@@ -1,31 +1,27 @@
 # 07 — Security & Known Issues
 
-Issues below reflect the current state of the codebase after Round 1 audit fixes (2026-12-17).
+Issues below reflect the current state of the codebase after Cycle 3 audit fixes and cleanup (2026-12-17).
 
 ## Resolved Security & Reliability Items (2026-12-17)
 
-- **AEHD & `scrcpy-server` integrity**: `preflight.rs` now pins `aehd-windows_v2_2_0.zip` with SHA-256 verification and invokes `silent_install.bat` directly without `cmd.exe /c` string interpolation; `sdk_provisioner.rs` verifies `scrcpy-server-v3.1` SHA-256 and uses atomic `.part` downloads.
-- **WebView CSP & WebSocket Auth**: `tauri.conf.json` now enforces an explicit CSP; `scrcpy_bridge.rs` authenticates loopback WebSocket connections with a 32-byte CSPRNG `?token=` and `Origin` check, and recovers cleanly from `broadcast::RecvError::Lagged`.
-- **Emulator lifecycle & telemetry**: Fixed reentrant mutex deadlock on early QEMU exit (`lib.rs`), orphan QEMU/`scrcpy-server` leaks on boot/bridge failure, persistent `sysinfo::System` CPU% tracking on blocking threads, `WinHvPlatform.dll` WHPX check, target-disk free-space check, atomic `toggle_orientation` persistence, and React listener/guard/error handling.
+- **AEHD & `scrcpy-server` integrity**: `preflight.rs` pins `aehd-windows_v2_2_0.zip` with SHA-256 verification and invokes `silent_install.bat` directly without `cmd.exe /c` string interpolation; `sdk_provisioner.rs` verifies `scrcpy-server-v3.1` SHA-256, uses atomic `.part` downloads, and validates Unix symlink targets against archive escape.
+- **WebView CSP & WebSocket Auth**: `tauri.conf.json` enforces an explicit CSP; `scrcpy_bridge.rs` authenticates loopback WebSocket connections with a 32-byte CSPRNG `?token=` and `Origin` check, recovers cleanly from `broadcast::RecvError::Lagged`, and propagates premature video/control socket EOF via `shutdown_tx` so connected WebSocket clients close promptly.
+- **Emulator lifecycle & telemetry**: Added `AtomicU64` `lifecycle_gen` generation guards across `start_emulator` / `stop_emulator_cmd` / `CloseRequested`, external QEMU exit detection in `get_emulator_stats` with cancelled-poll protection in `App.tsx`, verified accelerator fast-path (`fast_accelerator_ready()` + `accelerator_verified`), atomic `.json.tmp` + `fs::rename` `settings.json` writes under mutex, `; true` trailing exit guard in `apply_lightweight_debloat`, and `videoWidth`/`videoHeight`/`error` reset on disconnect in `useScrcpyStream.ts`.
+- **Dead code, legacy naming, i18n & tests**: Removed unused `set_display_size`, `get_app_folders`, and `encode_touch_packet`; renamed `package.json`, `Cargo.toml`/`droidy_lib`, and Windows `.bat` scripts from `android-lite` to `droidy`; added structured boot-stage and `[ERR_*]` backend message localization (`src/i18n/backendMessages.ts`); and added a frontend Vitest unit test suite (`src/lib/__tests__/*.test.ts`).
 
 ## Remaining Observed Caveats & Technical Debt
 
-1. **Backend status & error messages are hardcoded in Korean (`src-tauri/src/lib.rs`, `sdk_provisioner.rs`, `preflight.rs`, `adb.rs`, `avd_manager.rs`, `emulator_runner.rs`, `scrcpy_bridge.rs`)**:
-   - Even when `settings.language` is set to `"en"` or another of the 15 locales, backend-emitted `emulator-boot-status`, `provisioning-progress` labels, and `Err(String)` messages appear in Korean.
-   - **Recommendation**: Return structured error/stage codes from Rust and localize display strings in `src/i18n/index.ts`.
-2. **CloseRequested blocks UI thread up to 8s (`src-tauri/src/lib.rs:387-399`)**:
+1. **Secondary low-level OS/ADB error strings**:
+   - Primary boot stages and user-facing `[ERR_*]` errors are localized via `src/i18n/backendMessages.ts`, while dynamic OS/QEMU/ADB diagnostic stderr strings are passed through verbatim for troubleshooting.
+2. **CloseRequested blocks UI thread up to 8s (`src-tauri/src/lib.rs`)**:
    - Window close executes `tauri::async_runtime::block_on(...)` synchronously while waiting for `adb emu kill` + QEMU shutdown. This ensures clean Quick Boot snapshot saving, but briefly freezes the window during exit.
 3. **Hardcoded single-instance ports (`src-tauri/src/emulator_runner.rs:14`, `src-tauri/src/scrcpy_bridge.rs:19`)**:
    - Console port `5554` (`emulator-5554`) and ADB forward port `27183` are constants; running alongside another local emulator on `5554` or another `scrcpy` instance on `27183` will collide.
 
-## Dead Code, Legacy Naming & Test Gaps
+## Persisted Legacy Schema Fields & Test Coverage
 
-- **Dead / unused code observed**:
-  - `src-tauri/src/scrcpy_bridge.rs:45` — `encode_touch_packet` is `#[allow(dead_code)]` and only exercised by its unit test (frontend encodes packets in `src/lib/scrcpyControl.ts`).
-  - `src-tauri/src/lib.rs:315` — `get_app_folders` command is registered but not called by the frontend.
-  - `src-tauri/src/config.rs:20,32` — `use_existing_sdk` and `onboarding_completed` are persisted but unused by current UI routing.
-- **Legacy naming debt**:
-  - `package.json` (`android-lite`), `src-tauri/Cargo.toml` (`android-lite` / `android_lite_lib`), `run-androidlite.bat`, and `build-androidlite.bat` retain the pre-rename `AndroidLite` identifier.
-- **Test coverage gaps**:
-  - Rust has 14 unit tests covering XML repo parsing & symlink safety (`sdk_provisioner`), host arch helpers (`config`), AVD `config.ini` generation (`avd_manager`), emulator CLI args (`emulator_runner`), storage inspection/traversal guards (`storage`), touch packet encoding, and WS handshake auth (`scrcpy_bridge`).
-  - Frontend (`src/`) currently has no automated unit/component test suite (verified via `tsc --noEmit && vite build`).
+- **Legacy schema fields retained for backward compatibility**:
+  - `src-tauri/src/config.rs` retains `use_existing_sdk` and `onboarding_completed` in `AppSettings` so existing `settings.json` files deserialize cleanly.
+- **Automated test coverage**:
+  - **Rust (`cargo test`)**: 15 unit tests covering XML repo parsing & symlink safety (`sdk_provisioner`), host arch helpers & atomic settings write (`config`), AVD `config.ini` generation (`avd_manager`), emulator CLI args (`emulator_runner`), debloat script generation (`adb`), storage inspection/traversal guards (`storage`), and WS handshake auth (`scrcpy_bridge`).
+  - **Frontend (`npm test` / Vitest)**: 11 unit tests covering `scrcpyControl.ts` binary encoders, `useScrcpyStream.ts` H.264 Annex-B / AVCC helpers, and `backendMessages.ts` localization.
