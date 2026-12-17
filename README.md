@@ -124,7 +124,7 @@ Droidy automatically detects your hypervisor status:
 | **Shared Folder** | Open `%LOCALAPPDATA%\Droidy\shared` in Windows File Explorer |
 | **Debloat** | Run non-root debloating (`pm disable-user`) and disable UI animations on demand |
 | **Back / Home / Recents** | Standard Android system navigation buttons |
-| **Settings** | Configure render mode, FPS/bitrate, Quick Boot, debloat list, and UI language |
+| **Settings** | Configure UI language, display mode, Quick Boot, auto-debloat, audio output, and snapshot reset |
 
 ### Installing Apps & APKs
 - **Google Play Store**: Open the Play Store icon on the Android home screen, sign in with your Google account, and install apps normally.
@@ -258,6 +258,16 @@ To keep Droidy fast, simple, and maintainable, the following are intentionally *
 - Multi-instance managers / instance cloning farms
 - Game keymapping overlays & macro scripting engines
 - Ads, bundled offers, or background launcher services
+
+---
+
+## Documentation
+
+Full technical documentation lives in [`docs/README.md`](docs/README.md).
+
+- **Recommended reading order**: [Overview](docs/01-overview.md) → [Architecture](docs/02-architecture.md) → [Frontend](docs/03-frontend.md) → [Backend IPC & Streaming](docs/04-backend-ipc.md) → [Data Model](docs/05-data-model.md) → [Dev & Deployment](docs/06-development-and-deployment.md)
+- **Task shortcuts**: [Security & Known Issues](docs/07-security-and-known-issues.md) · [File Index](docs/08-file-index.md) · [Changelog](docs/CHANGELOG.md)
+- **Maintenance rule**: Code and affected documentation must be updated in the **same commit or PR**. Update [`docs/08-file-index.md`](docs/08-file-index.md) when files are added, moved, or deleted, and record material updates in [`docs/CHANGELOG.md`](docs/CHANGELOG.md). See [`docs/09-documentation-maintenance.md`](docs/09-documentation-maintenance.md) for details.
 
 ---
 
