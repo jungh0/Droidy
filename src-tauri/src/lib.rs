@@ -133,15 +133,31 @@ async fn start_emulator(
 
     emit_boot_status(&app, "booting", "Android OS 부팅 대기 중...");
     let _ = adb::run_adb(&sdk_root, None, &["start-server"]).await;
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
+    let mut retried_cold = cold_boot || !settings.use_quick_boot;
+    let mut deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
     let mut booted = false;
     while tokio::time::Instant::now() < deadline {
-        {
+        let early_err = {
             let mut guard = state.emulator.lock().await;
             if let Some(err_msg) = guard.as_mut().and_then(|emu| emu.check_exited_error()) {
                 *guard = None;
-                return Err(err_msg);
+                Some(err_msg)
+            } else {
+                None
             }
+        };
+        if let Some(err_msg) = early_err {
+            if !retried_cold {
+                // Quick Boot snapshot may be stale/corrupted: automatically wipe and retry once with cold boot
+                retried_cold = true;
+                emit_boot_status(&app, "spawning", "스냅샷 복구 중 — 클린 부팅으로 재시도...");
+                let _ = avd_manager::wipe_quick_boot_snapshot(settings.api_level);
+                let retry_emu = spawn_emulator(&settings, true)?;
+                *state.emulator.lock().await = Some(retry_emu);
+                deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
+                continue;
+            }
+            return Err(err_msg);
         }
         if let Ok(val) = adb::run_adb(
             &sdk_root,

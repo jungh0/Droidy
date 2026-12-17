@@ -1,7 +1,7 @@
 {
   "name": "android-lite",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Droidy - Lightweight standalone Android emulator with Google Play Store",
   "type": "module",
   "scripts": {

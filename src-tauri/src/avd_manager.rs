@@ -123,6 +123,20 @@ pub fn ensure_avd(settings: &AppSettings) -> Result<String, String> {
             .map_err(|e| format!("AVD config.ini 저장 실패: {}", e))?;
     }
 
+    // Clear stale AVD lock files left behind by interrupted prior runs
+    if let Ok(entries) = fs::read_dir(&avd_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("lock") {
+                if p.is_dir() {
+                    let _ = fs::remove_dir_all(&p);
+                } else {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    }
+
     Ok(avd_name)
 }
 

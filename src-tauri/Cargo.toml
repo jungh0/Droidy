@@ -1,6 +1,6 @@
 [package]
 name = "android-lite"
-version = "0.3.0"
+version = "0.3.1"
 description = "Lightweight standalone Android emulator with Google Play Store"
 authors = ["AndroidLite Contributors"]
 edition = "2021"
