@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Release (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build & Publish Tauri Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Droidy v__VERSION__'
+          releaseBody: |
+            ## Droidy v__VERSION__ (Windows x64)
+
+            Ultra-lightweight open-source Windows Android emulator with Google Play Store built in — no Android Studio, no Java, no ads.
+
+            ### Downloads
+            - **`.exe` (NSIS Installer)** — Recommended for most Windows 10/11 users
+            - **`.msi` (Windows Installer)** — Standard MSI package
+
+            ### Requirements
+            - Windows 10 / 11 (64-bit)
+            - Hardware virtualization enabled in BIOS (**AMD SVM Mode** or **Intel VT-x**)
+            - **WHPX** or **AEHD** hypervisor (guided one-click setup included in Droidy)
+          releaseDraft: false
+          prerelease: false
+          args: --bundles nsis,msi
