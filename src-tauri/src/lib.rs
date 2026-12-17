@@ -5,6 +5,7 @@ mod emulator_runner;
 mod preflight;
 mod scrcpy_bridge;
 mod sdk_provisioner;
+mod storage;
 
 use config::{load_settings, save_settings, screenshots_dir, shared_dir, AppSettings};
 use emulator_runner::{
@@ -13,6 +14,7 @@ use emulator_runner::{
 };
 use preflight::{run_preflight, PreflightReport};
 use scrcpy_bridge::{start_scrcpy_bridge, ScrcpySession, StreamInfo};
+use storage::StorageSummary;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -106,16 +108,22 @@ async fn start_emulator(
     let settings = state.settings.lock().await.clone();
     let sdk_root = PathBuf::from(&settings.sdk_root);
 
-    // Fail fast if neither WHPX nor AEHD is active
-    let sdk_check = sdk_root.clone();
-    let preflight = tokio::task::spawn_blocking(move || run_preflight(&sdk_check))
-        .await
-        .map_err(|e| format!("환경 확인 실패: {}", e))?;
-    if !preflight.accelerator_ready {
-        return Err(
-            "하드웨어 가상화 가속(WHPX 또는 AEHD)이 꺼져 있습니다. 화면의 'AEHD 자동 설치' 또는 'WHPX 켜기'를 먼저 진행해 주세요."
-                .to_string(),
-        );
+    // Fast-path accelerator check: skip expensive PowerShell WMI scan if WinHvPlatform.dll is present
+    let fast_whpx_present = cfg!(target_os = "windows")
+        && std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("System32").join("WinHvPlatform.dll").exists())
+            .unwrap_or(false);
+    if !fast_whpx_present {
+        let sdk_check = sdk_root.clone();
+        let preflight = tokio::task::spawn_blocking(move || run_preflight(&sdk_check))
+            .await
+            .map_err(|e| format!("환경 확인 실패: {}", e))?;
+        if !preflight.accelerator_ready {
+            return Err(
+                "하드웨어 가상화 가속(WHPX 또는 AEHD)이 꺼져 있습니다. 화면의 'AEHD 자동 설치' 또는 'WHPX 켜기'를 먼저 진행해 주세요."
+                    .to_string(),
+            );
+        }
     }
 
     emit_boot_status(&app, "spawning", "QEMU 경량 에뮬레이터 시작 중...");
@@ -146,7 +154,7 @@ async fn start_emulator(
                 break;
             }
         }
-        tokio::time::sleep(tokio::time::Duration::from_millis(800)).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
     }
     if !booted {
         if let Some(emu) = state.emulator.lock().await.take() {
@@ -155,14 +163,13 @@ async fn start_emulator(
         return Err("에뮬레이터 부팅 시간 초과 (sys.boot_completed != 1)".to_string());
     }
 
+    // Run non-root debloat asynchronously so it never delays screen streaming
     if settings.auto_debloat {
-        emit_boot_status(&app, "optimizing", "비루트 경량화 및 애니메이션 최적화 적용 중...");
-        let _ = adb::apply_lightweight_debloat(
-            &sdk_root,
-            EMULATOR_SERIAL,
-            &settings.disabled_packages,
-        )
-        .await;
+        let debloat_sdk = sdk_root.clone();
+        let debloat_pkgs = settings.disabled_packages.clone();
+        tokio::spawn(async move {
+            let _ = adb::apply_lightweight_debloat(&debloat_sdk, EMULATOR_SERIAL, &debloat_pkgs).await;
+        });
     }
 
     if settings.render_mode == "integrated" {
@@ -230,10 +237,13 @@ async fn send_android_key(state: State<'_, Arc<AppState>>, keycode: u32) -> Resu
 }
 
 #[tauri::command]
-async fn toggle_orientation(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+async fn toggle_orientation(
+    state: State<'_, Arc<AppState>>,
+    landscape: Option<bool>,
+) -> Result<bool, String> {
     let (sdk_root, next_landscape) = {
         let s = state.settings.lock().await;
-        (PathBuf::from(&s.sdk_root), !s.landscape)
+        (PathBuf::from(&s.sdk_root), landscape.unwrap_or(!s.landscape))
     };
     adb::set_orientation(&sdk_root, EMULATOR_SERIAL, next_landscape).await?;
     {
@@ -242,6 +252,16 @@ async fn toggle_orientation(state: State<'_, Arc<AppState>>) -> Result<bool, Str
         save_settings(&s)?;
     }
     Ok(next_landscape)
+}
+
+#[tauri::command]
+async fn set_display_size(
+    state: State<'_, Arc<AppState>>,
+    width: u32,
+    height: u32,
+) -> Result<(u32, u32), String> {
+    let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
+    adb::set_display_size(&sdk_root, EMULATOR_SERIAL, width, height).await
 }
 
 #[tauri::command]
@@ -348,6 +368,35 @@ async fn enable_whpx_feature_cmd(
     Ok((msg, report))
 }
 
+#[tauri::command]
+async fn get_storage_summary(state: State<'_, Arc<AppState>>) -> Result<StorageSummary, String> {
+    let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
+    tokio::task::spawn_blocking(move || storage::inspect_storage(&sdk_root))
+        .await
+        .map_err(|e| format!("저장소 확인 실패: {}", e))
+}
+
+#[tauri::command]
+async fn delete_storage_item(
+    state: State<'_, Arc<AppState>>,
+    item_id: String,
+) -> Result<(StorageSummary, PreflightReport), String> {
+    if state.emulator.lock().await.is_some() || state.scrcpy.lock().await.is_some() {
+        return Err(
+            "안드로이드 전원이 꺼진 상태에서만 설치된 파일을 삭제할 수 있습니다.".to_string(),
+        );
+    }
+    let sdk_root = PathBuf::from(&state.settings.lock().await.sdk_root);
+    tokio::task::spawn_blocking(move || {
+        storage::delete_item(&sdk_root, &item_id)?;
+        let summary = storage::inspect_storage(&sdk_root);
+        let report = run_preflight(&sdk_root);
+        Ok::<_, String>((summary, report))
+    })
+    .await
+    .map_err(|e| format!("저장소 삭제 작업 오류: {}", e))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_settings = load_settings();
@@ -374,6 +423,7 @@ pub fn run() {
             get_emulator_stats,
             send_android_key,
             toggle_orientation,
+            set_display_size,
             install_apk_file,
             push_shared_file,
             take_screenshot,
@@ -383,6 +433,8 @@ pub fn run() {
             run_debloat_now,
             install_aehd_driver_cmd,
             enable_whpx_feature_cmd,
+            get_storage_summary,
+            delete_storage_item,
         ])
         .on_window_event(move |_window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {

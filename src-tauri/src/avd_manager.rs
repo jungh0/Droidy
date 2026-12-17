@@ -12,17 +12,9 @@ pub fn avd_ini_path(api_level: u32) -> PathBuf {
 
 pub fn build_avd_config_ini(settings: &AppSettings) -> String {
     let sysdir = format!("{}/", system_image_rel_path(settings.api_level));
-    let (w, h) = if settings.landscape {
-        (
-            settings.resolution.height.max(settings.resolution.width),
-            settings.resolution.height.min(settings.resolution.width),
-        )
-    } else {
-        (
-            settings.resolution.width.min(settings.resolution.height),
-            settings.resolution.width.max(settings.resolution.height),
-        )
-    };
+    // Keep base LCD dimensions consistent (portrait) so runtime rotation never invalidates Quick Boot snapshots
+    let w = settings.resolution.width.min(settings.resolution.height);
+    let h = settings.resolution.width.max(settings.resolution.height);
     let audio_out = if settings.enable_audio { "yes" } else { "no" };
     let fastboot = if settings.use_quick_boot { "yes" } else { "no" };
     let avd_name = avd_name_for_api(settings.api_level);
@@ -80,11 +72,7 @@ vm.heapSize=512
         fastboot = fastboot,
         audio_out = audio_out,
         cores = settings.cpu_cores,
-        orient = if settings.landscape {
-            "landscape"
-        } else {
-            "portrait"
-        },
+        orient = "portrait",
         dpi = settings.resolution.dpi,
         h = h,
         w = w,
@@ -112,18 +100,24 @@ pub fn ensure_avd(settings: &AppSettings) -> Result<String, String> {
     let avd_dir = avd_dir_path(settings.api_level);
     fs::create_dir_all(&avd_dir).map_err(|e| format!("AVD 디렉터리 생성 실패: {}", e))?;
 
+    let root_ini_path = avd_ini_path(settings.api_level);
     let root_ini = format!(
         "avd.ini.encoding=UTF-8\npath={}\npath.rel=avd/{}.avd\ntarget=android-{}\n",
         avd_dir.to_string_lossy(),
         avd_name,
         settings.api_level
     );
-    fs::write(avd_ini_path(settings.api_level), root_ini)
-        .map_err(|e| format!("AVD .ini 저장 실패: {}", e))?;
+    if fs::read_to_string(&root_ini_path).ok().as_deref() != Some(root_ini.as_str()) {
+        fs::write(&root_ini_path, root_ini)
+            .map_err(|e| format!("AVD .ini 저장 실패: {}", e))?;
+    }
 
+    let config_ini_path = avd_dir.join("config.ini");
     let config_ini = build_avd_config_ini(settings);
-    fs::write(avd_dir.join("config.ini"), config_ini)
-        .map_err(|e| format!("AVD config.ini 저장 실패: {}", e))?;
+    if fs::read_to_string(&config_ini_path).ok().as_deref() != Some(config_ini.as_str()) {
+        fs::write(&config_ini_path, config_ini)
+            .map_err(|e| format!("AVD config.ini 저장 실패: {}", e))?;
+    }
 
     Ok(avd_name)
 }

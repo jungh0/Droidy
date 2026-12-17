@@ -68,27 +68,47 @@ pub async fn send_keyevent(sdk_root: &Path, serial: &str, keycode: u32) -> Resul
     Ok(())
 }
 
-pub async fn set_orientation(sdk_root: &Path, serial: &str, landscape: bool) -> Result<(), String> {
+pub async fn set_display_size(
+    sdk_root: &Path,
+    serial: &str,
+    width: u32,
+    height: u32,
+) -> Result<(u32, u32), String> {
+    let mut w = (width.clamp(368, 1920) / 16) * 16;
+    let h = (height.clamp(368, 1920) / 16) * 16;
+    // Android 13 DisplayCutout.computeSafeInsets throws UnsupportedOperationException if width == height
+    if w == h {
+        w = if w + 16 <= 1920 { w + 16 } else { w - 16 };
+    }
+    let dpi = ((w.min(h) * 160) / 480).clamp(160, 480);
+    let script = format!(
+        "settings put system accelerometer_rotation 0; wm fixed-to-user-rotation enabled; wm set-ignore-orientation-request true; wm user-rotation lock 0; settings put system user_rotation 0; wm size {}x{}; wm density {}",
+        w, h, dpi
+    );
+    run_adb(sdk_root, Some(serial), &["shell", &script]).await?;
+    Ok((w, h))
+}
+
+pub async fn reset_display_size(sdk_root: &Path, serial: &str) {
+    let _ = run_adb(
+        sdk_root,
+        Some(serial),
+        &["shell", "wm size reset; wm density reset; wm user-rotation free"],
+    )
+    .await;
+}
+
+pub async fn set_orientation(
+    sdk_root: &Path,
+    serial: &str,
+    landscape: bool,
+) -> Result<(), String> {
     let rot = if landscape { "1" } else { "0" };
-    let _ = run_adb(
-        sdk_root,
-        Some(serial),
-        &["shell", "settings", "put", "system", "accelerometer_rotation", "0"],
-    )
-    .await;
-    // Android 11+ WindowManager rotation lock (reliably triggers display rotation)
-    let _ = run_adb(
-        sdk_root,
-        Some(serial),
-        &["shell", "wm", "user-rotation", "lock", rot],
-    )
-    .await;
-    run_adb(
-        sdk_root,
-        Some(serial),
-        &["shell", "settings", "put", "system", "user_rotation", rot],
-    )
-    .await?;
+    let script = format!(
+        "wm size reset; settings put system accelerometer_rotation 0; wm fixed-to-user-rotation enabled; wm set-ignore-orientation-request true; wm user-rotation lock {0}; settings put system user_rotation {0}",
+        rot
+    );
+    run_adb(sdk_root, Some(serial), &["shell", &script]).await?;
     Ok(())
 }
 
@@ -137,7 +157,7 @@ pub async fn push_file_to_android(
     Ok(remote_path)
 }
 
-/// Applies non-root lightweight optimizations:
+/// Applies non-root lightweight optimizations in a single ADB shell call:
 /// 1) Disables animations (0.0 scale)
 /// 2) Disables user-selected bloatware packages via `pm disable-user --user 0`
 pub async fn apply_lightweight_debloat(
@@ -145,35 +165,29 @@ pub async fn apply_lightweight_debloat(
     serial: &str,
     packages: &[String],
 ) -> Result<usize, String> {
-    for setting in [
-        "window_animation_scale",
-        "transition_animation_scale",
-        "animator_duration_scale",
-    ] {
-        let _ = run_adb(
-            sdk_root,
-            Some(serial),
-            &["shell", "settings", "put", "global", setting, "0.0"],
-        )
-        .await;
+    let mut script = String::from(
+        "settings put global window_animation_scale 0.0; \
+         settings put global transition_animation_scale 0.0; \
+         settings put global animator_duration_scale 0.0",
+    );
+
+    let mut valid_pkgs = Vec::new();
+    for pkg in packages {
+        let p = pkg.trim();
+        if !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+        {
+            valid_pkgs.push(p);
+            script.push_str(&format!(
+                "; pm disable-user --user 0 {} >/dev/null 2>&1 && echo OK",
+                p
+            ));
+        }
     }
 
-    let mut disabled_count = 0usize;
-    for pkg in packages {
-        if pkg.trim().is_empty() {
-            continue;
-        }
-        if run_adb(
-            sdk_root,
-            Some(serial),
-            &["shell", "pm", "disable-user", "--user", "0", pkg.trim()],
-        )
-        .await
-        .is_ok()
-        {
-            disabled_count += 1;
-        }
-    }
+    let out = run_adb(sdk_root, Some(serial), &["shell", &script]).await?;
+    let disabled_count = out.lines().filter(|l| l.trim() == "OK").count();
     Ok(disabled_count)
 }
 

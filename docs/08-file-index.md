@@ -30,14 +30,15 @@
 | `src-tauri/tauri.conf.json` | Read | Tauri app metadata (`Droidy`, `dev.droidy.app`), frameless `500×850` window config, bundle targets |
 | `src-tauri/capabilities/default.json` | Read | Tauri v2 window/dialog/opener capability permissions for `main` window |
 | `src-tauri/src/main.rs` | Read | Binary entry point invoking `android_lite_lib::run()` |
-| `src-tauri/src/lib.rs` | Read | `AppState`, 18 Tauri IPC commands, boot polling loop, plugin setup, and close-event shutdown |
+| `src-tauri/src/lib.rs` | Read | `AppState`, 21 Tauri IPC commands, boot polling loop, plugin setup, and close-event shutdown |
 | `src-tauri/src/config.rs` | Read | `%LOCALAPPDATA%\Droidy` path helpers, `AppSettings` schema/defaults, JSON load/save |
 | `src-tauri/src/preflight.rs` | Read | Host RAM/disk/CPU/BIOS/WHPX/AEHD diagnostics, SDK inspection, UAC AEHD/WHPX installers |
 | `src-tauri/src/sdk_provisioner.rs` | Read | Zero-Java Google SDK XML parser, SHA-1 verified downloader/extractor, `scrcpy-server` fetcher, unit tests |
 | `src-tauri/src/avd_manager.rs` | Read | Play Store AVD `.ini` & `config.ini` generator, Quick Boot snapshot wiper, unit test |
 | `src-tauri/src/emulator_runner.rs` | Read | Headless QEMU arg builder, child spawn + rolling logs, Windows Job Object guard, graceful stop, stats, unit tests |
 | `src-tauri/src/adb.rs` | Read | ADB CLI wrapper (keyevents, rotation lock, APK install, file push, screenshots, non-root debloat, `emu kill`) |
-| `src-tauri/src/scrcpy_bridge.rs` | Read | `scrcpy-server` v3.1 push/forward/launch and local WebSocket H.264/control bridge, unit test |
+| `src-tauri/src/scrcpy_bridge.rs` | Read | `scrcpy-server` v3.1 push/forward/launch and local WebSocket H.264/control bridge, unit tests |
+| `src-tauri/src/storage.rs` | Written | Allowlisted `%LOCALAPPDATA%\Droidy` storage size inspection and deletion helpers, unit tests |
 
 ## React Frontend (`src/`)
 

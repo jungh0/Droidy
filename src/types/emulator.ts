@@ -80,4 +80,17 @@ export interface EmulatorStats {
   serial: string;
 }
 
+export interface StorageItem {
+  id: string;
+  installed: boolean;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface StorageSummary {
+  rootPath: string;
+  totalBytes: number;
+  items: StorageItem[];
+}
+
 export type EmulatorLifecycle = "idle" | "booting" | "running" | "stopping" | "error";

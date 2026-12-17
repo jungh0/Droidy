@@ -7,7 +7,7 @@
 - **Errors**: All fallible commands return `Result<T, String>`.
 - **Auth**: Local desktop IPC only (no remote HTTP server). Elevated Windows operations (`install_aehd_driver_cmd`, `enable_whpx_feature_cmd`) trigger native Windows UAC (`-Verb RunAs`).
 
-## Tauri Command Inventory (18 Registered Commands)
+## Tauri Command Inventory (21 Registered Commands)
 
 | Command | Parameters | Return Type | Side Effects / Notes |
 | :--- | :--- | :--- | :--- |
@@ -19,7 +19,8 @@
 | `stop_emulator_cmd` | — | `()` | Stops `scrcpy` bridge and shuts down QEMU (`adb emu kill`, 8s timeout, then force kill) |
 | `get_emulator_stats` | — | `EmulatorStats` | Scans host processes matching `qemu-system`/`emulator` for CPU%, RAM MB, and uptime |
 | `send_android_key` | `keycode: number` | `()` | Executes `adb -s emulator-5554 shell input keyevent <keycode>` |
-| `toggle_orientation` | — | `boolean` | Runs `wm user-rotation lock {1\|0}` and `settings put system user_rotation {1\|0}`, then flips and saves `settings.landscape` on success; returns new `landscape` state |
+| `toggle_orientation` | `landscape?: boolean` | `boolean` | Runs `wm size reset`, `wm fixed-to-user-rotation enabled`, `wm set-ignore-orientation-request true`, `wm user-rotation lock {1\|0}`, and `settings put system user_rotation {1\|0}`, then saves `settings.landscape` on success; returns new `landscape` state |
+| `set_display_size` | `width: number`, `height: number` | `[number, number]` | Applies `wm size <W>x<H>` (multiples of 16, `368..=1920`, guarantees `W != H` to avoid Android 13 `DisplayCutout` crash) + proportional `wm density` so Android fills the desktop window |
 | `install_apk_file` | `path: string` | `string` | Runs `adb -s emulator-5554 install -r <path>` |
 | `push_shared_file` | `path: string` | `string` | Creates `/sdcard/Download/Droidy` and pushes file via `adb push`; returns remote path |
 | `take_screenshot` | — | `string` | Captures `adb exec-out screencap -p` to `%LOCALAPPDATA%\Droidy\screenshots\Droidy_<YYYYMMDD_HHMMSS>.png` |
@@ -29,6 +30,8 @@
 | `run_debloat_now` | — | `number` | Sets animation scales to `0.0` and disables `settings.disabledPackages` via `pm disable-user --user 0`; returns count of succeeded disables |
 | `install_aehd_driver_cmd` | — | `[string, PreflightReport]` | Downloads pinned AEHD v2.2 zip from GitHub, verifies SHA-256, runs `silent_install.bat` via UAC, verifies `aehd` service is `Running`, returns message + refreshed preflight |
 | `enable_whpx_feature_cmd` | — | `[string, PreflightReport]` | Runs `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart` via UAC; returns message + refreshed preflight |
+| `get_storage_summary` | — | `StorageSummary` | Recursively calculates sizes of allowlisted installed components inside `%LOCALAPPDATA%\Droidy` on `spawn_blocking` |
+| `delete_storage_item` | `itemId: string` | `[StorageSummary, PreflightReport]` | Enforces Android power-off (`emulator` & `scrcpy` both `None`), validates `itemId` against allowlist, deletes target file(s)/folder(s), and returns refreshed storage summary + preflight report |
 
 ## Backend → Frontend Tauri Events
 

@@ -110,13 +110,13 @@ async fn connect_scrcpy_sockets(port: u16) -> Result<(TcpStream, TcpStream), Str
     let addr = format!("127.0.0.1:{}", port);
     let mut last_err = String::new();
 
-    for _ in 0..35 {
+    for _ in 0..100 {
         match TcpStream::connect(&addr).await {
             Ok(mut video_stream) => {
                 // With tunnel_forward=true, scrcpy-server sends 1 dummy byte on the first socket
                 let mut dummy = [0u8; 1];
                 match tokio::time::timeout(
-                    tokio::time::Duration::from_millis(600),
+                    tokio::time::Duration::from_millis(500),
                     video_stream.read_exact(&mut dummy),
                 )
                 .await
@@ -139,7 +139,7 @@ async fn connect_scrcpy_sockets(port: u16) -> Result<(TcpStream, TcpStream), Str
                 last_err = e.to_string();
             }
         }
-        tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(80)).await;
     }
 
     Err(format!("scrcpy-server 연결 실패: {}", last_err))

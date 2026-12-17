@@ -250,6 +250,8 @@ pub fn spawn_emulator(
 
 pub async fn stop_emulator(mut running: RunningEmulator) {
     let sdk_root = Path::new(&running.sdk_root);
+    // Reset any dynamic wm size override before saving Quick Boot snapshot
+    adb::reset_display_size(sdk_root, EMULATOR_SERIAL).await;
     // Ask emulator to save Quick Boot snapshot and shut down cleanly
     let _ = adb::emu_kill(sdk_root, EMULATOR_SERIAL).await;
 

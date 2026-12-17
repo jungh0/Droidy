@@ -51,14 +51,19 @@ export const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const lastVideoLandscapeRef = useRef<boolean | null>(null);
   const { connected, fps, videoWidth, videoHeight, error: streamError, sendControl } =
     useScrcpyStream(streamInfo?.wsUrl ?? null, canvasRef);
 
-  const resizeWindowForOrientation = useCallback(async (landscape: boolean) => {
+  const CHROME_TOP_HEIGHT = 36;
+  const CHROME_SIDE_WIDTH = 42;
+
+  const resizeWindowForOrientation = useCallback(async (landscape: boolean, forceUnmaximize = false) => {
     try {
       const win = getCurrentWindow();
-      if (await win.isMaximized()) return;
+      if (await win.isMaximized()) {
+        if (!forceUnmaximize) return;
+        await win.unmaximize();
+      }
       const width = landscape ? 960 : 500;
       const height = landscape ? 552 : 850;
       await win.setSize(new LogicalSize(width, height));
@@ -67,23 +72,36 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Auto-adapt window orientation when Android stream switches between portrait and landscape
-  useEffect(() => {
-    if (lifecycle !== "running" || !connected || videoWidth <= 0 || videoHeight <= 0) {
-      lastVideoLandscapeRef.current = null;
-      return;
+  const handleSnapWindowToFit = useCallback(async () => {
+    try {
+      const canvasW = Math.max(200, window.innerWidth - CHROME_SIDE_WIDTH);
+      const canvasH = Math.max(200, window.innerHeight - CHROME_TOP_HEIGHT);
+      const baseShort = settings
+        ? Math.min(settings.resolution.width, settings.resolution.height)
+        : 720;
+      const shortSide = Math.min(canvasW, canvasH);
+      const upScale = shortSide > 0 ? Math.max(1, baseShort / shortSide) : 1;
+      let w = canvasW * upScale;
+      let h = canvasH * upScale;
+      const maxEdge = Math.max(w, h);
+      if (maxEdge > 1920) {
+        const down = 1920 / maxEdge;
+        w *= down;
+        h *= down;
+      }
+      let targetW = Math.max(368, Math.round(w / 16) * 16);
+      const targetH = Math.max(368, Math.round(h / 16) * 16);
+      if (targetW === targetH) {
+        targetW = targetW + 16 <= 1920 ? targetW + 16 : targetW - 16;
+      }
+      await invoke<[number, number]>("set_display_size", {
+        width: targetW,
+        height: targetH,
+      });
+    } catch (err) {
+      setToast({ text: String(err), tone: "error" });
     }
-    const isVideoLandscape = videoWidth > videoHeight;
-    if (lastVideoLandscapeRef.current !== isVideoLandscape) {
-      lastVideoLandscapeRef.current = isVideoLandscape;
-      resizeWindowForOrientation(isVideoLandscape);
-      setSettings((prev) =>
-        prev && prev.landscape !== isVideoLandscape
-          ? { ...prev, landscape: isVideoLandscape }
-          : prev
-      );
-    }
-  }, [lifecycle, connected, videoWidth, videoHeight, resizeWindowForOrientation]);
+  }, [settings]);
 
   const locale = normalizeLocale(settings?.language);
   const t = getTranslations(locale);
@@ -298,17 +316,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleRotate = async () => {
-    try {
-      const landscape = await invoke<boolean>("toggle_orientation");
-      setSettings((prev) => (prev ? { ...prev, landscape } : prev));
-      await resizeWindowForOrientation(landscape);
-      showToast(landscape ? t.toastLandscape : t.toastPortrait);
-    } catch (err) {
-      showToast(String(err), "error");
-    }
-  };
-
   const handleScreenshot = async () => {
     try {
       const saved = await invoke<string>("take_screenshot");
@@ -452,18 +459,17 @@ export const App: React.FC = () => {
             onInstallAehd={handleInstallAehd}
             onEnableWhpx={handleEnableWhpx}
             onRefreshPreflight={refreshPreflight}
+            onSnapWindowToFit={handleSnapWindowToFit}
+            isKorean={locale === "ko"}
           />
 
           <Sidebar
             lifecycle={lifecycle}
             canStart={canStart}
-            landscape={settings.landscape}
             darkMode={isDarkShell}
             t={t}
             onPowerToggle={handlePowerToggle}
-            onColdBoot={() => handleStartEmulator(true)}
             onKey={handleKey}
-            onRotate={handleRotate}
             onScreenshot={handleScreenshot}
             onInstallApk={handleInstallApkDialog}
             onOpenSharedFolder={handleOpenSharedFolder}
@@ -476,9 +482,12 @@ export const App: React.FC = () => {
       {showSettings && (
         <SettingsModal
           settings={settings}
+          lifecycle={lifecycle}
           onClose={() => setShowSettings(false)}
           onSave={handleSaveSettings}
           onWipeSnapshot={handleWipeSnapshot}
+          onStorageUpdated={setPreflight}
+          onShowToast={showToast}
         />
       )}
 
