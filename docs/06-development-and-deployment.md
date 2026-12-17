@@ -17,7 +17,7 @@ All commands below match `package.json`, `src-tauri/Cargo.toml`, and `.github/wo
 | Install frontend dependencies | `npm install` (or `npm ci` in CI) | Verified in repo |
 | Run dev app (Vite + Tauri hot reload) | `npm run tauri dev` | Verified 2026-12-17 |
 | Type-check & build frontend bundle | `npm run build` (`tsc --noEmit && vite build`) | Passed 2026-12-17 |
-| Run Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml` | Passed (6/6) 2026-12-17 |
+| Run Rust unit tests | `cargo test --manifest-path src-tauri/Cargo.toml` | Passed (14/14) 2026-12-17 |
 | Build production Windows installers | `npm run tauri build` | Configured in CI (`v0.1.0`) |
 
 ### Windows Convenience Scripts
@@ -55,4 +55,4 @@ All commands below match `package.json`, `src-tauri/Cargo.toml`, and `.github/wo
 
 - **Runtime font loading**: `index.html` loads `Noto Sans` font stylesheets from `https://fonts.googleapis.com` (falls back to system `Segoe UI` offline).
 - **SDK provisioning**: `https://dl.google.com/android/repository/` and `https://github.com/Genymobile/scrcpy/releases/download/v3.1/scrcpy-server-v3.1`.
-- **AEHD driver installer**: `https://api.github.com/repos/google/android-emulator-hypervisor-driver/releases/latest` (fallback to `v2.2`).
+- **AEHD driver installer**: Pinned `https://github.com/google/android-emulator-hypervisor-driver/releases/download/v2.2/aehd-windows_v2_2_0.zip` (verified by SHA-256).

@@ -158,24 +158,27 @@ export function useScrcpyStream(
 
     const decoder = new VideoDecoder({
       output: (frame: VideoFrame) => {
-        const canvas = canvasRef.current;
-        if (canvas) {
-          if (
-            canvas.width !== frame.displayWidth ||
-            canvas.height !== frame.displayHeight
-          ) {
-            canvas.width = frame.displayWidth;
-            canvas.height = frame.displayHeight;
-            setVideoWidth(frame.displayWidth);
-            setVideoHeight(frame.displayHeight);
+        try {
+          const canvas = canvasRef.current;
+          if (canvas) {
+            if (
+              canvas.width !== frame.displayWidth ||
+              canvas.height !== frame.displayHeight
+            ) {
+              canvas.width = frame.displayWidth;
+              canvas.height = frame.displayHeight;
+              setVideoWidth(frame.displayWidth);
+              setVideoHeight(frame.displayHeight);
+            }
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+            }
           }
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-          }
+          frameCountRef.current += 1;
+        } finally {
+          frame.close();
         }
-        frameCountRef.current += 1;
-        frame.close();
       },
       error: (err) => {
         console.error("WebCodecs VideoDecoder error:", err);

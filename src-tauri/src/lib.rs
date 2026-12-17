@@ -97,11 +97,13 @@ async fn start_emulator(
     state: State<'_, Arc<AppState>>,
     cold_boot: bool,
 ) -> Result<Option<StreamInfo>, String> {
-    // Stop any existing session first
-    if let Some(old_scrcpy) = state.scrcpy.lock().await.take() {
+    // Stop any existing session first (drop MutexGuard before awaiting shutdown)
+    let old_scrcpy = state.scrcpy.lock().await.take();
+    if let Some(old_scrcpy) = old_scrcpy {
         old_scrcpy.stop().await;
     }
-    if let Some(old_emu) = state.emulator.lock().await.take() {
+    let old_emu = state.emulator.lock().await.take();
+    if let Some(old_emu) = old_emu {
         stop_emulator(old_emu).await;
     }
 
@@ -133,31 +135,52 @@ async fn start_emulator(
 
     emit_boot_status(&app, "booting", "Android OS 부팅 대기 중...");
     let _ = adb::run_adb(&sdk_root, None, &["start-server"]).await;
-    let mut retried_cold = cold_boot || !settings.use_quick_boot;
+    let mut retried_cold = cold_boot
+        || !settings.use_quick_boot
+        || !avd_manager::avd_dir_path(settings.api_level)
+            .join("snapshots")
+            .join("default_boot")
+            .exists();
     let mut deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
     let mut booted = false;
     while tokio::time::Instant::now() < deadline {
-        let early_err = {
+        enum LoopCheck {
+            Continue,
+            StoppedExternally,
+            Exited(String),
+        }
+        let check = {
             let mut guard = state.emulator.lock().await;
-            if let Some(err_msg) = guard.as_mut().and_then(|emu| emu.check_exited_error()) {
-                *guard = None;
-                Some(err_msg)
-            } else {
-                None
+            match guard.as_mut() {
+                None => LoopCheck::StoppedExternally,
+                Some(emu) => {
+                    if let Some(err_msg) = emu.check_exited_error() {
+                        *guard = None;
+                        LoopCheck::Exited(err_msg)
+                    } else {
+                        LoopCheck::Continue
+                    }
+                }
             }
         };
-        if let Some(err_msg) = early_err {
-            if !retried_cold {
-                // Quick Boot snapshot may be stale/corrupted: automatically wipe and retry once with cold boot
-                retried_cold = true;
-                emit_boot_status(&app, "spawning", "스냅샷 복구 중 — 클린 부팅으로 재시도...");
-                let _ = avd_manager::wipe_quick_boot_snapshot(settings.api_level);
-                let retry_emu = spawn_emulator(&settings, true)?;
-                *state.emulator.lock().await = Some(retry_emu);
-                deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
-                continue;
+        match check {
+            LoopCheck::StoppedExternally => {
+                return Err("에뮬레이터 실행이 중단되었습니다.".to_string());
             }
-            return Err(err_msg);
+            LoopCheck::Exited(err_msg) => {
+                if !retried_cold {
+                    // Quick Boot snapshot may be stale/corrupted: automatically wipe and retry once with cold boot
+                    retried_cold = true;
+                    emit_boot_status(&app, "spawning", "스냅샷 복구 중 — 클린 부팅으로 재시도...");
+                    let _ = avd_manager::wipe_quick_boot_snapshot(settings.api_level);
+                    let retry_emu = spawn_emulator(&settings, true)?;
+                    *state.emulator.lock().await = Some(retry_emu);
+                    deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
+                    continue;
+                }
+                return Err(err_msg);
+            }
+            LoopCheck::Continue => {}
         }
         if let Ok(val) = adb::run_adb(
             &sdk_root,
@@ -174,7 +197,8 @@ async fn start_emulator(
         tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
     }
     if !booted {
-        if let Some(emu) = state.emulator.lock().await.take() {
+        let emu = state.emulator.lock().await.take();
+        if let Some(emu) = emu {
             stop_emulator(emu).await;
         }
         return Err("에뮬레이터 부팅 시간 초과 (sys.boot_completed != 1)".to_string());
@@ -201,7 +225,8 @@ async fn start_emulator(
         {
             Ok(s) => s,
             Err(err) => {
-                if let Some(emu) = state.emulator.lock().await.take() {
+                let emu = state.emulator.lock().await.take();
+                if let Some(emu) = emu {
                     stop_emulator(emu).await;
                 }
                 return Err(err);
@@ -219,10 +244,12 @@ async fn start_emulator(
 
 #[tauri::command]
 async fn stop_emulator_cmd(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    if let Some(scrcpy) = state.scrcpy.lock().await.take() {
+    let scrcpy = state.scrcpy.lock().await.take();
+    if let Some(scrcpy) = scrcpy {
         scrcpy.stop().await;
     }
-    if let Some(emu) = state.emulator.lock().await.take() {
+    let emu = state.emulator.lock().await.take();
+    if let Some(emu) = emu {
         stop_emulator(emu).await;
     }
     Ok(())
@@ -353,6 +380,11 @@ async fn open_shared_folder() -> Result<(), String> {
 
 #[tauri::command]
 async fn wipe_snapshot_cmd(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    if state.emulator.lock().await.is_some() || state.scrcpy.lock().await.is_some() {
+        return Err(
+            "안드로이드 전원이 꺼진 상태에서만 스냅샷을 초기화할 수 있습니다.".to_string(),
+        );
+    }
     let api_level = state.settings.lock().await.api_level;
     avd_manager::wipe_quick_boot_snapshot(api_level)
 }
@@ -462,10 +494,12 @@ pub fn run() {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 let st = state_for_exit.clone();
                 tauri::async_runtime::block_on(async move {
-                    if let Some(scrcpy) = st.scrcpy.lock().await.take() {
+                    let scrcpy = st.scrcpy.lock().await.take();
+                    if let Some(scrcpy) = scrcpy {
                         scrcpy.stop().await;
                     }
-                    if let Some(emu) = st.emulator.lock().await.take() {
+                    let emu = st.emulator.lock().await.take();
+                    if let Some(emu) = emu {
                         stop_emulator(emu).await;
                     }
                 });

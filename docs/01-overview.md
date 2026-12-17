@@ -20,14 +20,14 @@ Verified directly from `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/ta
 | **Frontend** | React, React DOM, TypeScript, Vite | `^19.0.0`, `^5.6.3`, `^5.4.11` |
 | **Styling & UI** | Tailwind CSS v4 (`@tailwindcss/vite`), `lucide-react`, `@ui-sdk/core`, `@ui-sdk/react`, vendored `bilalgursen/liquid-glass` | `^4.0.0`, `^0.468.0`, `0.1.0-beta.13` |
 | **Rust Async / HTTP / WS** | `tokio` (`full`), `reqwest` (`rustls-tls`, `stream`, `json`), `tokio-tungstenite`, `futures-util` | `1`, `0.12`, `0.24`, `0.3` |
-| **SDK Parsing & Archives** | `quick-xml`, `zip`, `sha1`, `hex`, `serde`, `serde_json` | `0.37`, `2`, `0.10`, `0.4`, `1` |
+| **SDK Parsing & Archives** | `quick-xml`, `zip`, `sha1`, `sha2`, `getrandom`, `hex`, `serde`, `serde_json` | `0.37`, `2`, `0.10`, `0.11`, `0.2`, `0.4`, `1` |
 | **OS / Telemetry** | `sysinfo`, `dirs`, `chrono`, `windows-sys` (Job Objects, Threading, Foundation, Security) | `0.32`, `5`, `0.4`, `0.59` |
 | **Android Streaming** | `scrcpy-server` (downloaded at runtime) + browser WebCodecs `VideoDecoder` | `v3.1` |
 
 ## Implemented vs. Partial / Legacy Areas
 
 ### Verified Implemented Features
-- **Zero-Java SDK provisioning** (`src-tauri/src/sdk_provisioner.rs`): Parses Google's `repository2-3.xml` and `sys-img2-3.xml`, verifies SHA-1 for Google SDK archives, extracts `platform-tools`, `emulator`, `google_apis_playstore;x86_64` (API 30 / 33), and downloads `scrcpy-server-v3.1`.
+- **Zero-Java SDK provisioning** (`src-tauri/src/sdk_provisioner.rs`): Parses Google's `repository2-3.xml` and `sys-img2-3.xml`, verifies SHA-1 for Google SDK archives and pinned SHA-256 for `scrcpy-server-v3.1`, extracts `platform-tools`, `emulator`, `google_apis_playstore` (`arm64-v8a` on Apple Silicon / `x86_64` on Windows & Intel, API 30 / 33) with Unix symlink/permission restoration.
 - **Preflight & hypervisor setup** (`src-tauri/src/preflight.rs`): Detects CPU vendor/name/logical cores, BIOS virtualization (`VirtualizationFirmwareEnabled`), WHPX (`HypervisorPresent`), and AEHD service status (`Running` vs present/stopped); provides UAC-elevated one-click AEHD install and WHPX enablement.
 - **AVD & headless QEMU lifecycle** (`src-tauri/src/avd_manager.rs`, `src-tauri/src/emulator_runner.rs`): Generates `PlayStore.enabled=true` `config.ini`, spawns QEMU with `-gpu host` and `-no-window` (in integrated mode), binds Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), captures early-exit stdout/stderr logs, and supports Quick Boot / Cold Boot / snapshot reset.
 - **Integrated WebCodecs streaming & input** (`src-tauri/src/scrcpy_bridge.rs`, `src/hooks/useScrcpyStream.ts`, `src/lib/scrcpyControl.ts`): Forwards H.264 video frames over local WebSocket to `<canvas>` and sends touch, scroll, keycode, and text control packets back to `scrcpy-server`.
@@ -56,4 +56,4 @@ Droidy/
 ## Verification Status
 
 - **Code reading**: Full first-party pass completed on 2026-12-17 at revision `3016b56`.
-- **Runtime / build checks**: `npm run build` (`tsc --noEmit && vite build`) and `cargo test --manifest-path src-tauri/Cargo.toml` (6/6 tests) passed during this session prior to documentation creation.
+- **Runtime / build checks**: `npm run build` (`tsc --noEmit && vite build`) and `cargo test --manifest-path src-tauri/Cargo.toml` (14/14 tests) passed on 2026-12-17.

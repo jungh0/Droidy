@@ -21,12 +21,11 @@ Issues below reflect the current state of the codebase after Round 1 audit fixes
 ## Dead Code, Legacy Naming & Test Gaps
 
 - **Dead / unused code observed**:
-  - `src-tauri/src/adb.rs:35` — `wait_for_boot_completed` is unused (triggers `#[warn(dead_code)]` compiler warning).
   - `src-tauri/src/scrcpy_bridge.rs:45` — `encode_touch_packet` is `#[allow(dead_code)]` and only exercised by its unit test (frontend encodes packets in `src/lib/scrcpyControl.ts`).
-  - `src-tauri/src/lib.rs:272` — `get_app_folders` command is registered but not called by the frontend.
+  - `src-tauri/src/lib.rs:315` — `get_app_folders` command is registered but not called by the frontend.
   - `src-tauri/src/config.rs:20,32` — `use_existing_sdk` and `onboarding_completed` are persisted but unused by current UI routing.
 - **Legacy naming debt**:
   - `package.json` (`android-lite`), `src-tauri/Cargo.toml` (`android-lite` / `android_lite_lib`), `run-androidlite.bat`, and `build-androidlite.bat` retain the pre-rename `AndroidLite` identifier.
 - **Test coverage gaps**:
-  - Rust has 8 unit tests covering XML repo parsing (`sdk_provisioner`, including `<patches>` / stable channel preference), AVD `config.ini` generation (`avd_manager`), emulator CLI args (`emulator_runner`), touch packet encoding, and WS handshake auth (`scrcpy_bridge`).
+  - Rust has 14 unit tests covering XML repo parsing & symlink safety (`sdk_provisioner`), host arch helpers (`config`), AVD `config.ini` generation (`avd_manager`), emulator CLI args (`emulator_runner`), storage inspection/traversal guards (`storage`), touch packet encoding, and WS handshake auth (`scrcpy_bridge`).
   - Frontend (`src/`) currently has no automated unit/component test suite (verified via `tsc --noEmit && vite build`).

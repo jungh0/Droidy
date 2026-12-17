@@ -204,20 +204,21 @@ pub async fn start_scrcpy_bridge(
     // 4. Connect video & control sockets
     let (mut video_stream, control_stream) = connect_scrcpy_sockets(SCRCPY_LOCAL_PORT).await?;
 
-    // Read 64-byte device name + 12-byte codec header (codec_id, width, height)
+    // Read 64-byte device name + 12-byte codec header (codec_id, width, height) with bounded timeout
+    let meta_timeout = tokio::time::Duration::from_secs(10);
     let mut name_buf = [0u8; 64];
-    video_stream
-        .read_exact(&mut name_buf)
+    tokio::time::timeout(meta_timeout, video_stream.read_exact(&mut name_buf))
         .await
+        .map_err(|_| "디바이스 메타데이터 읽기 시간 초과".to_string())?
         .map_err(|e| format!("디바이스 메타데이터 읽기 실패: {}", e))?;
     let device_name = String::from_utf8_lossy(&name_buf)
         .trim_end_matches('\0')
         .to_string();
 
     let mut codec_hdr = [0u8; 12];
-    video_stream
-        .read_exact(&mut codec_hdr)
+    tokio::time::timeout(meta_timeout, video_stream.read_exact(&mut codec_hdr))
         .await
+        .map_err(|_| "코덱 헤더 읽기 시간 초과".to_string())?
         .map_err(|e| format!("코덱 헤더 읽기 실패: {}", e))?;
     let width = u32::from_be_bytes([codec_hdr[4], codec_hdr[5], codec_hdr[6], codec_hdr[7]]);
     let height = u32::from_be_bytes([codec_hdr[8], codec_hdr[9], codec_hdr[10], codec_hdr[11]]);

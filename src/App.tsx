@@ -439,6 +439,7 @@ export const App: React.FC = () => {
   const handleStartEmulator = useCallback(async (coldBoot = false) => {
     setLifecycle("booting");
     setErrorMessage(null);
+    setProvisionError(null);
     setBootMessage(coldBoot ? "콜드 부팅 시작 중..." : "에뮬레이터 시작 중...");
     try {
       const info = await invoke<StreamInfo | null>("start_emulator", { coldBoot });
@@ -460,6 +461,7 @@ export const App: React.FC = () => {
     ) {
       return;
     }
+    autoBootAttemptedRef.current = true;
     const sdk = preflight.currentSdkStatus;
     const hasSysImg =
       settings.apiLevel === 30 ? sdk.hasAndroid30 : sdk.hasAndroid33;
@@ -470,7 +472,6 @@ export const App: React.FC = () => {
       sdk.hasScrcpyServer &&
       hasSysImg;
     if (ready) {
-      autoBootAttemptedRef.current = true;
       void handleStartEmulator(false);
     }
   }, [settings, preflight, lifecycle, handleStartEmulator]);
@@ -648,7 +649,11 @@ export const App: React.FC = () => {
             canvasRef={canvasRef}
             lifecycle={lifecycle}
             bootMessage={bootMessage}
-            errorMessage={errorMessage || provisionError || streamError}
+            errorMessage={
+              lifecycle === "running"
+                ? streamError
+                : errorMessage || provisionError || streamError
+            }
             settings={settings}
             preflight={preflight}
             provisioning={provisioning}

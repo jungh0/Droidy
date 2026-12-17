@@ -28,7 +28,7 @@ flowchart LR
 
 ### Backend (`src-tauri/src/`)
 - `main.rs` → calls `android_lite_lib::run()` (`windows_subsystem = "windows"` in release builds).
-- `lib.rs` → initializes `AppState` (`Mutex<AppSettings>`, `Mutex<Option<RunningEmulator>>`, `Mutex<Option<ScrcpySession>>`), registers 18 Tauri commands and `dialog` / `opener` plugins, and attaches `WindowEvent::CloseRequested` cleanup.
+- `lib.rs` → initializes `AppState` (`Mutex<AppSettings>`, `Mutex<Option<RunningEmulator>>`, `Mutex<Option<ScrcpySession>>`, `Arc<std::sync::Mutex<sysinfo::System>>`), registers 21 Tauri commands and `dialog` / `opener` plugins, and attaches `WindowEvent::CloseRequested` cleanup.
 - `config.rs` → owns AppData path resolution (`%LOCALAPPDATA%\Droidy` on Windows, `~/Library/Application Support/Droidy` on macOS), runtime Apple Silicon / x64 host architecture detection (`is_host_arm64`, `host_abi`, `host_sdk_arch`, `emulator_arch_valid`), `AppSettings` defaults, and JSON persistence.
 - `preflight.rs` → inspects host hardware, BIOS virtualization, WHPX/AEHD status, and SDK completeness; implements UAC-elevated AEHD install and WHPX enablement.
 - `sdk_provisioner.rs` → parses Google SDK XML catalogs, downloads/verifies/extracts SDK components and `scrcpy-server-v3.1`, and emits `provisioning-progress` events.
@@ -84,6 +84,6 @@ sequenceDiagram
 
 ## Configuration & Deployment Topology
 
-- **Local-only desktop app**: No remote backend server owned by Droidy. Outbound HTTPS traffic goes only to Google Android SDK repositories (`dl.google.com`) and GitHub Releases (`github.com` / `api.github.com`) during provisioning or AEHD installation.
+- **Local-only desktop app**: No remote backend server owned by Droidy. Outbound HTTPS traffic goes only to Google Android SDK repositories (`dl.google.com`) and pinned GitHub Releases (`github.com`) during provisioning or AEHD installation.
 - **Fixed emulator port**: Single instance bound to console port `5554` (`emulator-5554`) and ADB forward port `27183`.
 - **Frameless Tauri window**: `decorations: false` in `src-tauri/tauri.conf.json`, with explicit window permissions granted in `src-tauri/capabilities/default.json`.

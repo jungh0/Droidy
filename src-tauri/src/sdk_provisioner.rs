@@ -311,6 +311,40 @@ async fn download_file(
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn is_safe_symlink_target(dest_dir: &Path, link_path: &Path, target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let target_path = Path::new(trimmed);
+    if target_path.is_absolute() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return false;
+    }
+    let Some(parent) = link_path.parent() else {
+        return false;
+    };
+    let norm_dest = normalize_lexical(dest_dir);
+    let norm_resolved = normalize_lexical(&parent.join(target_path));
+    norm_resolved.starts_with(&norm_dest)
+}
+
 fn extract_zip_sync(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dest_dir).map_err(|e| format!("Create extract dir failed: {}", e))?;
     let file = File::open(zip_path).map_err(|e| format!("Open zip failed: {}", e))?;
@@ -336,8 +370,12 @@ fn extract_zip_sync(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
                 let mut target = String::new();
                 io::Read::read_to_string(&mut entry, &mut target)
                     .map_err(|e| format!("Read symlink target failed: {}", e))?;
+                let trimmed = target.trim();
+                if !is_safe_symlink_target(dest_dir, &out_path, trimmed) {
+                    return Err(format!("Unsafe symlink target in archive: {}", trimmed));
+                }
                 let _ = fs::remove_file(&out_path);
-                std::os::unix::fs::symlink(target.trim(), &out_path)
+                std::os::unix::fs::symlink(trimmed, &out_path)
                     .map_err(|e| format!("Create symlink failed: {}", e))?;
                 continue;
             }
@@ -690,5 +728,16 @@ mod tests {
 
         let x64_pkg = parse_repo_package(sample, "emulator", REPO_BASE_URL, Some("macosx"), Some("x64")).unwrap();
         assert_eq!(x64_pkg.url, "https://dl.google.com/android/repository/emulator-darwin_x64-1.zip");
+    }
+
+    #[test]
+    fn validates_unix_symlink_targets() {
+        let dest = PathBuf::from("/tmp/droidy_sdk");
+        let link = dest.join("emulator").join("lib64").join("libQt.dylib");
+        assert!(is_safe_symlink_target(&dest, &link, "libQt.6.dylib"));
+        assert!(is_safe_symlink_target(&dest, &link, "../qemu/libFoo.dylib"));
+        assert!(!is_safe_symlink_target(&dest, &link, "/etc/passwd"));
+        assert!(!is_safe_symlink_target(&dest, &link, "../../../outside.txt"));
+        assert!(!is_safe_symlink_target(&dest, &link, ""));
     }
 }

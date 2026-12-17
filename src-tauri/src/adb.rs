@@ -32,31 +32,6 @@ pub async fn run_adb(sdk_root: &Path, serial: Option<&str>, args: &[&str]) -> Re
     }
 }
 
-pub async fn wait_for_boot_completed(
-    sdk_root: &Path,
-    serial: &str,
-    timeout_secs: u64,
-) -> Result<(), String> {
-    let _ = run_adb(sdk_root, None, &["start-server"]).await;
-
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(timeout_secs);
-    while tokio::time::Instant::now() < deadline {
-        if let Ok(val) = run_adb(
-            sdk_root,
-            Some(serial),
-            &["shell", "getprop", "sys.boot_completed"],
-        )
-        .await
-        {
-            if val.trim() == "1" {
-                return Ok(());
-            }
-        }
-        tokio::time::sleep(tokio::time::Duration::from_millis(800)).await;
-    }
-    Err("에뮬레이터 부팅 시간 초과 (sys.boot_completed != 1)".to_string())
-}
-
 pub async fn install_apk(sdk_root: &Path, serial: &str, apk_path: &Path) -> Result<String, String> {
     let apk_str = apk_path.to_string_lossy().to_string();
     run_adb(sdk_root, Some(serial), &["install", "-r", &apk_str]).await

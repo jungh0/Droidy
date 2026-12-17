@@ -248,8 +248,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <button
                 type="button"
+                disabled={!isPoweredOff}
                 onClick={onWipeSnapshot}
-                className="w-full h-10 rounded-full bg-rose-50 hover:bg-rose-100/80 border border-rose-200/80 text-rose-600 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98]"
+                className="w-full h-10 rounded-full bg-rose-50 hover:bg-rose-100/80 border border-rose-200/80 text-rose-600 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {t.wipeSnapshotBtn}
