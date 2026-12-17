@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Loader2, UploadCloud, Monitor, Maximize2 } from "lucide-react";
+import React, { useRef } from "react";
+import { Loader2, UploadCloud, Monitor } from "lucide-react";
 import {
   AppSettings,
   DownloadProgressEvent,
@@ -41,8 +41,6 @@ interface EmulatorCanvasProps {
   onInstallAehd: () => void;
   onEnableWhpx: () => void;
   onRefreshPreflight: () => void;
-  onSnapWindowToFit: () => void;
-  isKorean: boolean;
 }
 
 export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
@@ -67,35 +65,9 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
   onInstallAehd,
   onEnableWhpx,
   onRefreshPreflight,
-  onSnapWindowToFit,
-  isKorean,
 }) => {
   const isPointerDownRef = useRef(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [hasLetterbox, setHasLetterbox] = useState(false);
-
-  useEffect(() => {
-    if (lifecycle !== "running" || settings.renderMode !== "integrated" || !streamConnected) {
-      setHasLetterbox(false);
-      return;
-    }
-    const el = containerRef.current;
-    if (!el || videoWidth <= 0 || videoHeight <= 0) return;
-
-    const checkFit = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const viewRatio = rect.width / rect.height;
-      const videoRatio = videoWidth / videoHeight;
-      const diff = Math.abs(viewRatio - videoRatio) / videoRatio;
-      setHasLetterbox(diff > 0.045);
-    };
-
-    checkFit();
-    const ro = new ResizeObserver(checkFit);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [lifecycle, settings.renderMode, streamConnected, videoWidth, videoHeight]);
+  const lastMoveSentRef = useRef(0);
 
   const mapPointerCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -112,11 +84,17 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 || !streamConnected) return;
-    e.currentTarget.focus();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    e.currentTarget.focus({ preventScroll: true });
     const pos = mapPointerCoords(e);
     if (!pos) return;
     isPointerDownRef.current = true;
+    lastMoveSentRef.current = performance.now();
     sendControl(
       encodeTouchEvent(TOUCH_ACTION_DOWN, pos.x, pos.y, videoWidth, videoHeight, true)
     );
@@ -124,6 +102,13 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isPointerDownRef.current || !streamConnected) return;
+    if ((e.buttons & 1) === 0) {
+      handlePointerUp(e);
+      return;
+    }
+    const now = performance.now();
+    if (now - lastMoveSentRef.current < 12) return;
+    lastMoveSentRef.current = now;
     const pos = mapPointerCoords(e);
     if (!pos) return;
     sendControl(
@@ -134,6 +119,13 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const wasDown = isPointerDownRef.current;
     isPointerDownRef.current = false;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
     if (!wasDown || !streamConnected) return;
     const pos = mapPointerCoords(e);
     if (!pos) return;
@@ -182,7 +174,6 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
       {/* Integrated WebCodecs Canvas */}
       {lifecycle === "running" && settings.renderMode === "integrated" && (
         <div
-          ref={containerRef}
           className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden"
           style={{ containerType: "size" }}
         >
@@ -193,30 +184,15 @@ export const EmulatorCanvas: React.FC<EmulatorCanvasProps> = ({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
+            onContextMenu={(e) => e.preventDefault()}
             onWheel={handleWheel}
             onKeyDown={handleKeyDown}
             style={{
               width: `min(100cqw, calc(100cqh * ${Math.max(1, videoWidth)} / ${Math.max(1, videoHeight)}))`,
               height: `min(100cqh, calc(100cqw * ${Math.max(1, videoHeight)} / ${Math.max(1, videoWidth)}))`,
             }}
-            className="block outline-none cursor-pointer bg-black"
+            className="block outline-none cursor-pointer bg-black touch-none select-none"
           />
-
-          {hasLetterbox && (
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30"
-            >
-              <button
-                type="button"
-                onClick={onSnapWindowToFit}
-                className="h-9 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-2xl border border-white/20 transition-all cursor-pointer"
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-                {isKorean ? "창 크기에 화면 맞춤" : "Fit Screen to Window"}
-              </button>
-            </div>
-          )}
         </div>
       )}
 

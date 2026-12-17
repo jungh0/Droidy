@@ -51,6 +51,8 @@ export const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const autoBootAttemptedRef = useRef(false);
+  const suppressSnapRef = useRef(false);
   const { connected, fps, videoWidth, videoHeight, error: streamError, sendControl } =
     useScrcpyStream(streamInfo?.wsUrl ?? null, canvasRef);
 
@@ -62,46 +64,77 @@ export const App: React.FC = () => {
       const win = getCurrentWindow();
       if (await win.isMaximized()) {
         if (!forceUnmaximize) return;
-        await win.unmaximize();
+        try {
+          await win.unmaximize();
+        } catch {
+          await win.toggleMaximize();
+        }
+        await new Promise((r) => window.setTimeout(r, 80));
       }
       const width = landscape ? 960 : 500;
       const height = landscape ? 552 : 850;
+      suppressSnapRef.current = true;
       await win.setSize(new LogicalSize(width, height));
+      window.setTimeout(() => {
+        suppressSnapRef.current = false;
+      }, 300);
     } catch {
-      // ignore
+      suppressSnapRef.current = false;
     }
   }, []);
 
-  const handleSnapWindowToFit = useCallback(async () => {
-    try {
-      const canvasW = Math.max(200, window.innerWidth - CHROME_SIDE_WIDTH);
-      const canvasH = Math.max(200, window.innerHeight - CHROME_TOP_HEIGHT);
-      const baseShort = settings
-        ? Math.min(settings.resolution.width, settings.resolution.height)
-        : 720;
-      const shortSide = Math.min(canvasW, canvasH);
-      const upScale = shortSide > 0 ? Math.max(1, baseShort / shortSide) : 1;
-      let w = canvasW * upScale;
-      let h = canvasH * upScale;
-      const maxEdge = Math.max(w, h);
-      if (maxEdge > 1920) {
-        const down = 1920 / maxEdge;
-        w *= down;
-        h *= down;
-      }
-      let targetW = Math.max(368, Math.round(w / 16) * 16);
-      const targetH = Math.max(368, Math.round(h / 16) * 16);
-      if (targetW === targetH) {
-        targetW = targetW + 16 <= 1920 ? targetW + 16 : targetW - 16;
-      }
-      await invoke<[number, number]>("set_display_size", {
-        width: targetW,
-        height: targetH,
-      });
-    } catch (err) {
-      setToast({ text: String(err), tone: "error" });
+  // Keep window resized cleanly to exact 16:9 (landscape) or 9:16 (portrait) aspect ratio
+  useEffect(() => {
+    if (
+      lifecycle !== "running" ||
+      !connected ||
+      settings?.renderMode !== "integrated" ||
+      videoWidth <= 0 ||
+      videoHeight <= 0
+    ) {
+      return;
     }
-  }, [settings]);
+
+    const win = getCurrentWindow();
+    const isLandscape = videoWidth > videoHeight;
+    const aspectHOverW = isLandscape ? 9 / 16 : 16 / 9;
+    let disposed = false;
+    let timer: number | undefined;
+
+    const snapAspect = () => {
+      if (disposed || suppressSnapRef.current) return;
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(async () => {
+        if (disposed || suppressSnapRef.current) return;
+        try {
+          if (await win.isMaximized()) return;
+          const logicalW = window.innerWidth;
+          const logicalH = window.innerHeight;
+          const canvasW = Math.max(200, logicalW - CHROME_SIDE_WIDTH);
+          const targetH = Math.max(
+            460,
+            Math.round(canvasW * aspectHOverW + CHROME_TOP_HEIGHT)
+          );
+          if (Math.abs(targetH - logicalH) > 4) {
+            suppressSnapRef.current = true;
+            await win.setSize(new LogicalSize(logicalW, targetH));
+            window.setTimeout(() => {
+              suppressSnapRef.current = false;
+            }, 300);
+          }
+        } catch {
+          suppressSnapRef.current = false;
+        }
+      }, 160);
+    };
+
+    window.addEventListener("resize", snapAspect);
+    return () => {
+      disposed = true;
+      if (timer) window.clearTimeout(timer);
+      window.removeEventListener("resize", snapAspect);
+    };
+  }, [lifecycle, connected, settings?.renderMode, videoWidth, videoHeight]);
 
   const locale = normalizeLocale(settings?.language);
   const t = getTranslations(locale);
@@ -274,7 +307,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleStartEmulator = async (coldBoot = false) => {
+  const handleStartEmulator = useCallback(async (coldBoot = false) => {
     setLifecycle("booting");
     setErrorMessage(null);
     setBootMessage(coldBoot ? "콜드 부팅 시작 중..." : "에뮬레이터 시작 중...");
@@ -286,7 +319,32 @@ export const App: React.FC = () => {
       setErrorMessage(String(err));
       setLifecycle("error");
     }
-  };
+  }, []);
+
+  // Auto-boot immediately on initial app launch when all requirements are already satisfied
+  useEffect(() => {
+    if (
+      autoBootAttemptedRef.current ||
+      !settings ||
+      !preflight ||
+      lifecycle !== "idle"
+    ) {
+      return;
+    }
+    const sdk = preflight.currentSdkStatus;
+    const hasSysImg =
+      settings.apiLevel === 30 ? sdk.hasAndroid30 : sdk.hasAndroid33;
+    const ready =
+      preflight.acceleratorReady &&
+      sdk.hasEmulator &&
+      sdk.hasPlatformTools &&
+      sdk.hasScrcpyServer &&
+      hasSysImg;
+    if (ready) {
+      autoBootAttemptedRef.current = true;
+      void handleStartEmulator(false);
+    }
+  }, [settings, preflight, lifecycle, handleStartEmulator]);
 
   const handleStopEmulator = async () => {
     setLifecycle("stopping");
@@ -313,6 +371,24 @@ export const App: React.FC = () => {
       await invoke("send_android_key", { keycode });
     } catch (err) {
       showToast(`키 전송 실패: ${String(err)}`);
+    }
+  };
+
+  const handleRotate = async () => {
+    const currentlyLandscape =
+      lifecycle === "running" && connected
+        ? videoWidth > videoHeight
+        : settings?.landscape ?? false;
+    const targetLandscape = !currentlyLandscape;
+    try {
+      const landscape = await invoke<boolean>("toggle_orientation", {
+        landscape: targetLandscape,
+      });
+      setSettings((prev) => (prev ? { ...prev, landscape } : prev));
+      await resizeWindowForOrientation(landscape, true);
+      showToast(landscape ? t.toastLandscape : t.toastPortrait);
+    } catch (err) {
+      showToast(String(err), "error");
     }
   };
 
@@ -459,17 +535,21 @@ export const App: React.FC = () => {
             onInstallAehd={handleInstallAehd}
             onEnableWhpx={handleEnableWhpx}
             onRefreshPreflight={refreshPreflight}
-            onSnapWindowToFit={handleSnapWindowToFit}
-            isKorean={locale === "ko"}
           />
 
           <Sidebar
             lifecycle={lifecycle}
             canStart={canStart}
+            landscape={
+              lifecycle === "running" && connected
+                ? videoWidth > videoHeight
+                : settings.landscape
+            }
             darkMode={isDarkShell}
             t={t}
             onPowerToggle={handlePowerToggle}
             onKey={handleKey}
+            onRotate={handleRotate}
             onScreenshot={handleScreenshot}
             onInstallApk={handleInstallApkDialog}
             onOpenSharedFolder={handleOpenSharedFolder}

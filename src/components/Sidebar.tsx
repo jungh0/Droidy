@@ -6,6 +6,8 @@ import {
   Square,
   Volume2,
   Volume1,
+  RectangleHorizontal,
+  RectangleVertical,
   Camera,
   PackagePlus,
   FolderOpen,
@@ -18,10 +20,12 @@ import { Translations } from "../i18n";
 interface SidebarProps {
   lifecycle: EmulatorLifecycle;
   canStart: boolean;
+  landscape: boolean;
   darkMode: boolean;
   t: Translations;
   onPowerToggle: () => void;
   onKey: (keycode: number) => void;
+  onRotate: () => void;
   onScreenshot: () => void;
   onInstallApk: () => void;
   onOpenSharedFolder: () => void;
@@ -75,10 +79,12 @@ const ToolBtn: React.FC<ToolBtnProps> = ({
 export const Sidebar: React.FC<SidebarProps> = ({
   lifecycle,
   canStart,
+  landscape,
   darkMode,
   t,
   onPowerToggle,
   onKey,
+  onRotate,
   onScreenshot,
   onInstallApk,
   onOpenSharedFolder,
@@ -112,6 +118,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div className={dividerCls} />
 
+        <ToolBtn
+          icon={
+            landscape ? (
+              <RectangleVertical className="w-4 h-4" />
+            ) : (
+              <RectangleHorizontal className="w-4 h-4" />
+            )
+          }
+          label={t.tipRotate}
+          onClick={onRotate}
+          disabled={!isRunning}
+          darkMode={darkMode}
+          tone={isRunning && landscape ? "active" : "default"}
+        />
         <ToolBtn
           icon={<Volume2 className="w-4 h-4" />}
           label={t.tipVolUp}

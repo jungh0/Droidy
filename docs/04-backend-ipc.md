@@ -19,7 +19,7 @@
 | `stop_emulator_cmd` | — | `()` | Stops `scrcpy` bridge and shuts down QEMU (`adb emu kill`, 8s timeout, then force kill) |
 | `get_emulator_stats` | — | `EmulatorStats` | Scans host processes matching `qemu-system`/`emulator` for CPU%, RAM MB, and uptime |
 | `send_android_key` | `keycode: number` | `()` | Executes `adb -s emulator-5554 shell input keyevent <keycode>` |
-| `toggle_orientation` | `landscape?: boolean` | `boolean` | Runs `wm size reset`, `wm fixed-to-user-rotation enabled`, `wm set-ignore-orientation-request true`, `wm user-rotation lock {1\|0}`, and `settings put system user_rotation {1\|0}`, then saves `settings.landscape` on success; returns new `landscape` state |
+| `toggle_orientation` | `landscape?: boolean` | `boolean` | Runs `wm size reset`, `wm density reset`, `wm fixed-to-user-rotation enabled`, `wm set-ignore-orientation-request true`, `wm user-rotation lock {1\|0}`, and `settings put system user_rotation {1\|0}`, then saves `settings.landscape` on success; returns new `landscape` state |
 | `set_display_size` | `width: number`, `height: number` | `[number, number]` | Applies `wm size <W>x<H>` (multiples of 16, `368..=1920`, guarantees `W != H` to avoid Android 13 `DisplayCutout` crash) + proportional `wm density` so Android fills the desktop window |
 | `install_apk_file` | `path: string` | `string` | Runs `adb -s emulator-5554 install -r <path>` |
 | `push_shared_file` | `path: string` | `string` | Creates `/sdcard/Download/Droidy` and pushes file via `adb push`; returns remote path |

@@ -125,6 +125,8 @@ async fn connect_scrcpy_sockets(port: u16) -> Result<(TcpStream, TcpStream), Str
                         let control_stream = TcpStream::connect(&addr)
                             .await
                             .map_err(|e| format!("scrcpy 제어 소켓 연결 실패: {}", e))?;
+                        let _ = video_stream.set_nodelay(true);
+                        let _ = control_stream.set_nodelay(true);
                         return Ok((video_stream, control_stream));
                     }
                     Ok(Err(e)) => {
@@ -321,6 +323,7 @@ pub async fn start_scrcpy_bridge(
             tokio::select! {
                 _ = shutdown_rx_ws.recv() => break,
                 Ok((tcp, _)) = listener.accept() => {
+                    let _ = tcp.set_nodelay(true);
                     let meta = meta_json.clone();
                     let mut frame_rx = frame_tx.subscribe();
                     let ctrl_sender = ctrl_tx.clone();

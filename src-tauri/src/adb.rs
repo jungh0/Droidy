@@ -105,7 +105,7 @@ pub async fn set_orientation(
 ) -> Result<(), String> {
     let rot = if landscape { "1" } else { "0" };
     let script = format!(
-        "wm size reset; settings put system accelerometer_rotation 0; wm fixed-to-user-rotation enabled; wm set-ignore-orientation-request true; wm user-rotation lock {0}; settings put system user_rotation {0}",
+        "wm size reset; wm density reset; settings put system accelerometer_rotation 0; wm fixed-to-user-rotation enabled; wm set-ignore-orientation-request true; wm user-rotation lock {0}; settings put system user_rotation {0}",
         rot
     );
     run_adb(sdk_root, Some(serial), &["shell", &script]).await?;

@@ -12,11 +12,11 @@
 
 | Component | Path | Responsibility |
 | :--- | :--- | :--- |
-| `App` | `src/App.tsx` | Root state (`settings`, `preflight`, `lifecycle`, `streamInfo`, `stats`, `toast`), Tauri event listeners (`provisioning-progress`, `emulator-boot-status`), native drag-and-drop handler, 2s stats polling, window resize on rotation, and adaptive shell layout |
+| `App` | `src/App.tsx` | Root state (`settings`, `preflight`, `lifecycle`, `streamInfo`, `stats`, `toast`), automatic boot on startup when all requirements are met, Tauri event listeners (`provisioning-progress`, `emulator-boot-status`), native drag-and-drop handler, 2s stats polling, dynamic display sizing (`set_display_size`), and adaptive shell layout |
 | `StatusBar` | `src/components/StatusBar.tsx` | `36px` custom frameless titlebar (`data-tauri-drag-region`), brand/status indicator, Android version pill, live CPU/RAM/FPS/uptime telemetry, and Windows minimize/maximize/close buttons |
 | `EmulatorCanvas` | `src/components/EmulatorCanvas.tsx` | Switches main viewport between `<canvas>` (integrated WebCodecs stream with pointer/wheel/keyboard input mapping), native-mode notice, `LaunchDashboard` (`idle`/`error`), booting/stopping spinner, and drag-and-drop overlay |
 | `LaunchDashboard` | `src/components/LaunchDashboard.tsx` | Guided 4-step vertical roadmap (`Android Version` → `Virtualization` → `Runtime Files` → `Device Specs`), dynamic RAM (`2–12GB`) and CPU core (`2–12C`) option builders based on host PC specs, one-click AEHD/WHPX actions, download progress bar, and bottom Launch bar |
-| `Sidebar` | `src/components/Sidebar.tsx` | `42px` docked right toolbar rail with Power, Volume Up/Down, Screenshot, Install APK, Shared Folder, Debloat, Android Nav (Back/Home/Recents), and Settings buttons |
+| `Sidebar` | `src/components/Sidebar.tsx` | `42px` docked right toolbar rail with Power, Portrait/Landscape Rotate, Volume Up/Down, Screenshot, Install APK, Shared Folder, Debloat, Android Nav (Back/Home/Recents), and Settings buttons |
 | `SettingsModal` | `src/components/SettingsModal.tsx` | Two-tab modal: **General** (`language`, `renderMode`, `useQuickBoot`, `autoDebloat`, `enableAudio`, snapshot reset) and **Storage** (lists installed `%LOCALAPPDATA%\Droidy` items with sizes and power-off-guarded 2-click deletion) |
 | `MiniDroid` | `src/components/MiniDroid.tsx` | Renders `src/assets/droidy-icon.png` with a readiness dot (`emerald-500` when ready, `amber-400` otherwise) |
 | `LiquidBackdrop` | `src/components/LiquidBackdrop.tsx` | Fixed `#fafafa` full-viewport backdrop rendered behind non-dark states |

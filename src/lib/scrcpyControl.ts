@@ -4,7 +4,7 @@ export const TOUCH_ACTION_DOWN = 0;
 export const TOUCH_ACTION_UP = 1;
 export const TOUCH_ACTION_MOVE = 2;
 
-const POINTER_ID_MOUSE = BigInt("0xFFFFFFFFFFFFFFFE");
+const POINTER_ID_GENERIC_FINGER = BigInt("0xFFFFFFFFFFFFFFFF");
 
 export function encodeTouchEvent(
   action: number,
@@ -18,14 +18,14 @@ export function encodeTouchEvent(
   const view = new DataView(buf);
   view.setUint8(0, 2); // INJECT_TOUCH_EVENT
   view.setUint8(1, action);
-  view.setBigUint64(2, POINTER_ID_MOUSE, false);
+  view.setBigUint64(2, POINTER_ID_GENERIC_FINGER, false);
   view.setInt32(10, Math.round(x), false);
   view.setInt32(14, Math.round(y), false);
   view.setUint16(18, screenWidth, false);
   view.setUint16(20, screenHeight, false);
   view.setUint16(22, pressed ? 0xffff : 0, false);
-  view.setUint32(24, 1, false); // primary button
-  view.setUint32(28, pressed ? 1 : 0, false);
+  view.setUint32(24, 0, false); // actionButton (0 for finger touch)
+  view.setUint32(28, 0, false); // buttons (0 for finger touch)
   return new Uint8Array(buf);
 }
 

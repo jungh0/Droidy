@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 interface UseScrcpyStreamResult {
   connected: boolean;
@@ -45,11 +45,11 @@ export function useScrcpyStream(
   const wsRef = useRef<WebSocket | null>(null);
   const frameCountRef = useRef(0);
 
-  const sendControl = (packet: Uint8Array) => {
+  const sendControl = useCallback((packet: Uint8Array) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(packet);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!wsUrl) {
